@@ -1,0 +1,113 @@
+"use client";
+
+import { type CSSProperties, createContext, useContext, useEffect, useRef } from "react";
+import { requestInk } from "@/lib/ink/queue";
+import type { Fit } from "@/lib/ink/render";
+import { type PlateName, SIZES } from "@/lib/ink/sizes";
+import { cn } from "@/lib/utils";
+
+/** Position in the journey; plates are painted in this order. */
+export const Order = createContext(0);
+
+/** Paint is forgiving and canvases are not free, so stop short of 3x screens. */
+const DENSITY = 1.6;
+const MAX = 8192;
+
+const waiting = new Map<number, Set<symbol>>();
+const listeners = new Set<() => void>();
+/** Resolves once every plate up to and including scene `order` is on screen. */
+export function painted(order: number) {
+  return new Promise<void>((resolve) => {
+    const check = () => {
+      for (const [k, set] of waiting) if (k <= order && set.size) return;
+      listeners.delete(check);
+      resolve();
+    };
+    listeners.add(check);
+    check();
+  });
+}
+
+/**
+ * One painted plate, drawn from its strokes at the size it is laid out.
+ * `zoom` asks for more pixels when the camera will come closer than that.
+ */
+export function Art({
+  name,
+  alt,
+  className,
+  style,
+  fit = "fill",
+  zoom = 1,
+}: {
+  name: PlateName;
+  alt?: string;
+  className?: string;
+  style?: CSSProperties;
+  fit?: Fit;
+  zoom?: number;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const order = useContext(Order);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const key = Symbol(name);
+    const set = waiting.get(order) ?? new Set();
+    waiting.set(order, set.add(key));
+    let cancel = () => undefined as void;
+    let drawn = 0;
+    let timer = 0;
+
+    const draw = () => {
+      const [cw, ch] = [el.offsetWidth, el.offsetHeight];
+      if (!cw || !ch || Math.abs(cw - drawn) / cw < 0.04) return;
+      drawn = cw;
+      const k = Math.min(Math.min(window.devicePixelRatio, DENSITY) * zoom, MAX / cw, MAX / ch);
+      cancel();
+      cancel = requestInk({
+        order,
+        url: `/ink/${name}.ink`,
+        width: Math.max(1, Math.round(cw * k)),
+        height: Math.max(1, Math.round(ch * k)),
+        fit,
+        done: (bitmap) => {
+          if (bitmap) {
+            el.width = bitmap.width;
+            el.height = bitmap.height;
+            el.getContext("bitmaprenderer")?.transferFromImageBitmap(bitmap);
+          }
+          set.delete(key);
+          for (const fn of [...listeners]) fn();
+        },
+      });
+    };
+    const watch = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(draw, drawn ? 260 : 0);
+    });
+    watch.observe(el);
+    draw();
+    return () => {
+      watch.disconnect();
+      window.clearTimeout(timer);
+      cancel();
+      set.delete(key);
+    };
+  }, [name, order, fit, zoom]);
+
+  const [w, h] = SIZES[name];
+  return (
+    <canvas
+      ref={ref}
+      width={w}
+      height={h}
+      aria-hidden={alt ? undefined : true}
+      className={cn("art", className)}
+      style={fit === "fill" ? { aspectRatio: `${w} / ${h}`, ...style } : style}
+    >
+      {alt}
+    </canvas>
+  );
+}

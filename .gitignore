@@ -1,0 +1,10 @@
+node_modules
+.next
+next-env.d.ts
+*.tsbuildinfo
+.empryo
+cache
+.env*
+# private source material
+resumesAndDocs
+vidrefs
