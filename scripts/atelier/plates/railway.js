@@ -1,7 +1,9 @@
 import { ACCENT, blend, P, plate, ramp } from "../palette.js";
 import { noise2, paint, rng } from "../painter.js";
-import { acanthus, ball, box, expose, field, grade, group, lathe, lathe3z, material, plate3, ring, rod, surface, THREE, tube, volute } from "../studio.js";
-import { at, dry, glaze, hoop, lining, pack, resize, rivets, rough, run, turned } from "./smith.js";
+import { acanthus, ball, box, expose, field, grade, group, lathe, lathe3z, material, plate3, ring, rod, spiral, surface, THREE, tube, volute } from "../studio.js";
+import { easel } from "./helpers/pulls.js";
+import { accentField, alpha, follow, pulled, trace } from "./city-kit.js";
+import { at, dry, glaze, hoop, kept, lining, pack, resize, rivets, rough, run, turned } from "./smith.js";
 
 const TAU = Math.PI * 2;
 const mats = () => ({
@@ -15,10 +17,115 @@ const mats = () => ({
   lamp: material("glow", { emissiveIntensity: 1.5 }),
   ink: material("ink"),
 });
-/** Study → vector plate, coarse coats to fine, at the study's own resolution. */
-const finish = (w, h, img, layers, over = {}) => {
-  const p = paint(img, { layers, accents: ACCENT.metal, accentRate: 0.2, accentMix: 0.4, sigma: 4, seed: 11, quant: 17, specks: 500, speckTones: [P.bone, P.periwinkle, P.midnight, P.ochre], ...over });
-  return { svg: plate(w, h, img.width / w, pack(p.body)), study: img, count: p.count };
+/**
+ * Lit windows are two pictures: the glass as if nobody sat behind it, and whoever
+ * does, cut in ink and laid over it. `panes` are [x, y, w, h] openings in plate units,
+ * arched, or round where h is left out.
+ */
+const windows = (img, res, panes) => {
+  const [W, H] = [img.width, img.height];
+  const c = new OffscreenCanvas(W, H);
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.scale(res, res);
+  for (const [x, y, w, h] of panes) {
+    g.beginPath();
+    if (h === undefined) g.arc(x + w / 2, y + w / 2, w / 2, 0, TAU);
+    else arched(x, y, w, h)({ m: (...p) => g.moveTo(...p), l: (...p) => g.lineTo(...p), c: (...p) => g.bezierCurveTo(...p) });
+    g.fill();
+  }
+  const within = g.getImageData(0, 0, W, H).data;
+  const inside = (i) => within[i * 4 + 3] > 128;
+  const lum = (i) => 0.3 * img.data[i * 4] + 0.59 * img.data[i * 4 + 1] + 0.11 * img.data[i * 4 + 2];
+  const [glass, people] = [new ImageData(img.data.slice(), W, H), new ImageData(img.data.slice(), W, H)];
+  const shade = new Float32Array(W * H).fill(-99);
+  const lit = new ImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    if (!inside(i)) continue;
+    shade[i] = 104 - lum(i);
+    if (shade[i] < -14) lit.data.set([...img.data.subarray(i * 4, i * 4 + 3), 255], i * 4);
+  }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const seen = new OffscreenCanvas(W, H);
+  seen.getContext("2d").putImageData(lit, 0, 0);
+  const spread = [5, 14, 34].map((r) => { g.clearRect(0, 0, W, H); g.filter = `blur(${r}px)`; g.drawImage(seen, 0, 0); return g.getImageData(0, 0, W, H).data; });
+  for (let i = 0; i < W * H; i++) {
+    people.data[i * 4 + 3] = shade[i] > 0 ? 255 : 0;
+    if (!inside(i) || shade[i] < -14) continue;
+    const from = spread.find((d) => d[i * 4 + 3] > 24);
+    if (from) glass.data.set(from.subarray(i * 4, i * 4 + 3), i * 4);
+  }
+  const p = paint(people, { brush: true, layers: [{ w: 9, len: [3, 8], tol: 0, gap: 0.8, jitter: 6, bristles: 2 }], accents: [P.plum, P.umber, P.navy], accentRate: 0.3, accentMix: 0.4, sigma: 3, seed: 5, edge: 0.2, quant: 10 });
+  return { inside, glass, body: `<path fill="#0b0b20" d="${trace(shade, W, H, 0, { min: 24 })}"/>${pack(p.body)}`, count: p.count };
+};
+/**
+ * Long pulls laid by hand along a form, each in the colour the study has under it.
+ * runs: { path in plate units, wide across, lanes, long: share of the path, w: brush,
+ * tones: paint to use instead }.
+ */
+const glides = (img, res, runs, { seed = 3, ...over } = {}) => {
+  const e = easel(img, { seed, quant: 12, accents: [P.violet, P.teal, P.cobalt, P.periwinkle, P.plum], accentRate: 0.26, accentMix: 0.4, ...over });
+  const { r } = e;
+  for (const { path, wide = 0, lanes = 1, long = [0.35, 0.8], w: [lo, hi], tones, ...how } of runs) {
+    const at = [0];
+    for (let i = 1; i < path.length; i++) at.push(at[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]));
+    const total = at.at(-1);
+    for (let k = 0; k < lanes; k++) {
+      const o = ((k + r.range(0.1, 0.9)) / lanes - 0.5) * wide;
+      const size = r.range(...long);
+      const from = r.range(0, 1 - Math.min(1, size));
+      const steps = Math.max(3, Math.round((size * total * res) / 9));
+      const drift = r.gauss() * 1.2;
+      const line = Array.from({ length: steps + 1 }, (_, j) => {
+        const l = Math.min(1, from + (size * j) / steps) * total;
+        const i = Math.max(1, at.findIndex((v) => v >= l - 1e-6));
+        const [a, b] = [path[i - 1], path[i]];
+        const [d, t] = [at[i] - at[i - 1], (l - at[i - 1]) / (at[i] - at[i - 1])];
+        const off = o + drift * (j / steps);
+        return [(a[0] + (b[0] - a[0]) * t - ((b[1] - a[1]) / d) * off) * res, (a[1] + (b[1] - a[1]) * t + ((b[0] - a[0]) / d) * off) * res];
+      });
+      if (r() < 0.25) line.reverse();
+      if (tones) e.work.lay(line, r.pick(tones), r.range(lo, hi));
+      else e.stroke(line, r.range(lo, hi), { turn: 80, streaks: 0.8, jitter: 9, ...how });
+    }
+  }
+  return e.work.svg();
+};
+const SILVER = ["#c3c8e4", "#e6e4e0", "#9aa6dc"];
+const GILT = ["#c8922e", "#e6c06a", "#a8702a", "#f3dc98"];
+/** `scrollwork` too small for the brush to find its way through: pulled from the pattern itself. */
+const scrolls = (cx, cy, s, tones) =>
+  [-1, 1].flatMap((d) => [
+    { path: [[cx + d * 40 * s, cy + 18 * s], [cx + d * 58 * s, cy + 26 * s]], long: [1, 1], w: [3, 4], tones: tones.slice(0, 1) },
+    { path: spiral(cx + d * 33 * s, cy + s, 19 * s, 5 * s, d > 0 ? Math.PI * 0.9 : Math.PI * 0.1, 1.35, d, 20), long: [1, 1], w: [1.8, 2.3], tones },
+    { path: [[cx + d * 5 * s, cy + 22 * s], [cx + d * 22 * s, cy + 28 * s], [cx + d * 45 * s, cy + 22 * s], [cx + d * 72 * s, cy - 12 * s]], long: [1, 1], w: [3, 4], tones },
+    { path: [[cx + d * 3 * s, cy + 20 * s], [cx + d * 9 * s, cy - 4 * s], [cx + d * s, cy - 28 * s]], long: [1, 1], w: [2.6, 3.6], tones },
+  ]);
+/** A lit globe: the turn of the glass, then two loaded pulls down it. */
+const globe = (x, y, r, tall) => [
+  { path: [[x + r * 0.5, y - tall * 0.9], [x + r, y], [x + r * 0.2, y + tall]], long: [1, 1], w: [4, 5], tones: ["#a8702a", "#c8922e"] },
+  { path: [[x - r * 0.4, y - tall], [x - r * 0.9, y], [x, y + tall]], long: [1, 1], w: [4, 5], tones: ["#dfb25a", "#e6c06a"] },
+  { path: [[x + r * 0.2, y - tall * 0.8], [x + r * 0.35, y + tall * 0.7]], long: [1, 1], w: [r * 1.5, r * 1.8], tones: ["#f3e2a8", "#f6e8bc"] },
+  { path: [[x - r * 0.3, y - tall * 0.7], [x - r * 0.35, y + tall * 0.55]], long: [1, 1], w: [r, r * 1.3], tones: ["#fbf5df"] },
+];
+/**
+ * The real brush: a dark bed, the coats, then every edge of light pulled once along
+ * the metal. `lines` is the study the pulls are found in, colours come from `img`.
+ */
+const brushed = (w, h, img, layers, { panes = [], lines = img, runs = [], chased = [], skip = () => false, bright = 74, cut = {}, ...over } = {}) => {
+  const [W, H] = [img.width, img.height];
+  const lit = panes.length ? windows(img, W / w, panes) : { inside: () => false, glass: img, body: "" };
+  const p = paint(lit.glass, { brush: true, layers, accents: ACCENT.metal, accentRate: 0.2, accentMix: 0.4, sigma: 4, seed: 11, quant: 14, edge: 0.3, ...over });
+  const warm = (i) => img.data[i * 4] - img.data[i * 4 + 2] > 24;
+  const free = (i) => !lit.inside(i) && !skip(((i % W) * w) / W, (Math.floor(i / W) * w) / W);
+  const bed = `<path fill="#0c1238" d="${trace(alpha(img), W, H, 128)}"/>`;
+  const [dark, light] = [accentField(lines, 7, -1, 0.6), accentField(lines, 7, 1, 0.6)];
+  const crests = (metal, seed, ...coats) => coats.map(([field, level, tone], k) => {
+    const f = field.map((v, i) => (free(i) && warm(i) === metal ? v : -40));
+    return pulled(kept(img, follow(lines, 0, f, level, tone, { long: [26, 130], thick: [1.5, 7], min: 26, mix: 0.42, seed: seed + k, ...cut })), W, 400);
+  }).join("");
+  const cool = crests(false, 21, [dark, 28, "#060920"], [light, 28, "#7484d2"], [light, bright, "#f0ece4"]);
+  const gilt = crests(true, 31, [dark, 28, "#2a1a14"], [light, 28, "#bd8429"], [light, bright, "#f6dc92"]);
+  return { svg: plate(w, h, W / w, bed, pack(p.body), glides(lit.glass, W / w, runs), lit.body, cool, gilt, chased.length ? glides(img, W / w, chased, { seed: 6 }) : ""), study: img, count: p.count };
 };
 const glow = (g, x, y, r, c, a) => {
   const k = g.createRadialGradient(x, y, 0, x, y, r);
@@ -50,6 +157,8 @@ const scrollwork = (cx, cy, s, mat, z) =>
     acanthus([cx, cy + 24 * s], [cx, cy - 26 * s], 20 * s, mat, { z, lobes: 4 }),
     ball(cx, cy + 25 * s, 4 * s, mat, z),
   );
+/** Radius of a bar whose ends are rounded off instead of sawn: both of them, or only the far one. */
+const blunt = (r, both = true, k = 0.05) => (t) => { const d = Math.min(1, (both ? Math.min(t, 1 - t) : 1 - t) / k); return r * (0.25 + 0.75 * Math.sqrt(1 - (1 - d) ** 2)); };
 /** Leaf spring: a stack of shortening blades with a buckle. */
 const spring = (cx, cy, L, m, z) =>
   group(
@@ -93,9 +202,9 @@ function locomotive() {
     rivets([[16, 434], [292, 434]], 14, 2.2, m.steel, 75),
     [[4, 1], [284, 1]].map(([x]) => [box(x, 474, 20, 5, 34, m.steel, 70), rod([x + 3, 440, 70], [x + 3, 476, 70], 2, m.iron), rod([x + 17, 440, 70], [x + 17, 476, 70], 2, m.iron)]),
     // truck: arch bars over three axles, seen through the spokes
-    tube([[26, 500, 40], [52, 478, 40], [120, 466, 40], [160, 463, 40], [200, 466, 40], [268, 478, 40], [294, 500, 40]], 5, m.iron, { flat: 2 }),
-    tube([[34, 512, 40], [120, 520, 40], [200, 520, 40], [286, 512, 40]], 4.4, m.steel, { flat: 2 }),
-    [80, 160, 240].map((x) => [box(x - 14, 488, 28, 36, 40, m.iron, 30), lathe3z(x, 506, [[14, 0], [14, 5], [9, 9], [0.1, 10]], m.silver, 52)]),
+    tube([[26, 500, 40], [52, 478, 40], [120, 466, 40], [160, 463, 40], [200, 466, 40], [268, 478, 40], [294, 500, 40]], blunt(5), m.iron, { flat: 2, seg: 70 }),
+    tube([[34, 512, 40], [120, 520, 40], [200, 520, 40], [286, 512, 40]], blunt(4.4), m.steel, { flat: 2, seg: 70 }),
+    [80, 160, 240].map((x) => [box(x - 14, 488, 28, 36, 40, m.iron, 30, 9), lathe3z(x, 506, [[14, 0], [14, 5], [9, 9], [0.1, 10]], m.silver, 52)]),
     [120, 200].map((x) => [spring(x, 472, 30, m, 46), rod([x, 446, 40], [x, 520, 40], 4, m.steel), tube([[x - 3, 446, 20], [x - 6, 480, 20], [x, 520, 20]], 3.4, m.black)]),
     tube([[288, 432, 50], [298, 462, 50], [312, 458, 50], [322, 438, 50]], 4, m.black),
   );
@@ -272,10 +381,10 @@ function locomotive() {
     box(846, 408, 10, 50, 24, m.iron, 76),
     turned(396, [[830, 2.6], [978, 2.6]], m.steel, { z: 74 }),
     // front truck
-    tube([[936, 500, 40], [960, 474, 40], [1035, 464, 40], [1110, 474, 40], [1136, 500, 40]], 5, m.iron, { flat: 2 }),
-    tube([[944, 514, 40], [1035, 522, 40], [1128, 514, 40]], 4, m.steel, { flat: 2 }),
+    tube([[936, 500, 40], [960, 474, 40], [1035, 464, 40], [1110, 474, 40], [1136, 500, 40]], blunt(5), m.iron, { flat: 2, seg: 70 }),
+    tube([[944, 514, 40], [1035, 522, 40], [1128, 514, 40]], blunt(4), m.steel, { flat: 2, seg: 70 }),
     spring(1035, 480, 26, m, 46), rod([1035, 460, 40], [1035, 522, 40], 4, m.steel),
-    [985, 1085].map((x) => [box(x - 14, 488, 28, 36, 40, m.iron, 30), lathe3z(x, 506, [[14, 0], [14, 5], [9, 9], [0.1, 10]], m.silver, 52)]),
+    [985, 1085].map((x) => [box(x - 14, 488, 28, 36, 40, m.iron, 30, 9), lathe3z(x, 506, [[14, 0], [14, 5], [9, 9], [0.1, 10]], m.silver, 52)]),
     // pilot deck and cowcatcher
     box(1112, 406, 74, 18, 170, m.enamel, 0, 3), tube([[1110, 406, 88], [1150, 405, 88], [1190, 406, 88]], 2.4, m.gold), rivets([[1118, 416], [1184, 416]], 10, 2, m.silver, 86),
     box(1144, 424, 50, 12, 150, m.iron, 0),
@@ -283,7 +392,7 @@ function locomotive() {
     tube([[1128, 542, 88], [1200, 543, 60], [1286, 540, 14]], 6, m.iron), tube([[1128, 535, 90], [1200, 536, 62], [1284, 533, 16]], 1.8, m.gold),
     tube([[1146, 482, 80], [1186, 484, 60], [1228, 484, 38]], 2.6, m.gold),
     // coupler bar, flagstaff and pennant lamp
-    tube([[1190, 426, 0], [1216, 436, 4], [1240, 460, 8], [1252, 486, 8]], 5, m.black),
+    tube([[1190, 426, 0], [1216, 436, 4], [1240, 460, 8], [1252, 486, 8]], blunt(5, false), m.black, { seg: 60 }),
     lathe(1180, [[5, 406], [3, 400], [2, 380], [2, 340], [1.6, 312]], m.silver, { z: 50, smooth: false }), ball(1180, 309, 4.4, m.gold, 50),
     [1118, 1140].map((x) => lathe(x, [[3, 406], [2, 400], [2, 388], [4, 384], [0.5, 380]], m.silver, { z: 80 })),
     lathe(1130, [[14, 390], [14, 384], [9, 380], [9, 352], [12, 350], [5, 342], [2, 336]], m.black, { z: 82 }), 
@@ -339,12 +448,29 @@ const wheelPlate = (spokes, driven) => {
   let img = grade(expose(wheel(spokes, driven), w, h, { res: res * k, keyDir: [0, 0, 1], key: 0.62, dome: 0.4, rim: 0.12, env: 0.75 }), { contrast: 1.25, gold: 0.8, amount: 0.4 });
   img = rough(img, { seed: spokes, k, wander: 1.1, local: 0.7, radius: 8, line: 1.6, ink: 1.2, blotch: 26, tint: 0.2 });
   img = resize(img, Math.round(w * res), Math.round(h * res));
-  return finish(w, h, img, [
-    { w: 9, len: [3, 9], tol: 0, gap: 0.9, jitter: 12, bristles: 3 },
-    { w: 4.6, len: [3, 11], tol: 66, gap: 1.35, jitter: 12, bristles: 2 },
-    { w: 2.4, len: [3, 14], tol: 136, gap: 2, jitter: 10 },
-    { w: 1.5, len: [4, 14], tol: 170, gap: 2.6, jitter: 6 },
-  ], { specks: 40, sigma: 3 });
+  // every pull goes round the tyre or out along a spoke, broad under narrow
+  const c = 150;
+  const turn = (R, from) => run(90, (_i, t) => { const q = from + t * TAU * 1.3; return [c + Math.cos(q) * R, c + Math.sin(q) * R]; });
+  const round = (R, lanes, wide, lo, hi, over = {}) => [0, 1].map((k) => ({ path: turn(R, k * 2.6 + R), wide, lanes, long: [0.1, 0.3], w: [lo, hi], streaks: 0.2, ...over }));
+  const rays = run(spokes, (i) => ((i + 0.5) / spokes) * TAU).map((q) => (o) => [[c + Math.cos(q) * 32 - Math.sin(q) * o, c + Math.sin(q) * 32 + Math.cos(q) * o], [c + Math.cos(q) * 78 - Math.sin(q) * o * 0.85, c + Math.sin(q) * 78 + Math.cos(q) * o * 0.85], [c + Math.cos(q) * 122 - Math.sin(q) * o * 0.6, c + Math.sin(q) * 122 + Math.cos(q) * o * 0.6]]);
+  const runs = [
+    ...round(123, 4, 3, 4, 6), ...round(130, 5, 5, 5, 8), ...round(141, 6, 11, 8, 12),
+    // the tyre: a turning edge on either side, then light and shade drawn along it
+    ...round(146.5, 13, 1, 2.4, 3.8, { long: [0.03, 0.11], tones: ["#4a5088", "#2c3264", "#7a5f48", "#6c72ae"] }), ...round(136.8, 12, 0.8, 2, 3.4, { long: [0.03, 0.1], tones: ["#54508a", "#8a6236", "#343a70"] }),
+    ...round(143.5, 7, 3, 2.5, 5, { long: [0.03, 0.1], tones: ["#b4b9de", "#c4b6cc", "#a3abd8", "#d2c7ba"] }), ...round(141.5, 11, 4.5, 3.5, 7, { long: [0.04, 0.12], tones: ["#f6f2e6", "#ece8e4", "#fdfaf0", "#e2dfe8"] }),
+    ...round(141.5, 10, 8, 1.2, 2.4, { long: [0.02, 0.08], tones: ["#8f98d0", "#a58fb4", "#c9a878", "#5a60a0"] }),
+    ...round(123, 4, 2, 2, 3.4, { gain: 16 }), ...round(134, 5, 1, 2, 3, { gain: 14 }),
+    ...round(30, 3, 6, 5, 8, { long: [0.2, 0.5] }), ...round(18, 2, 8, 5, 7, { long: [0.2, 0.5] }), ...round(28, 3, 2, 2, 3, { long: [0.2, 0.5], gain: 20 }),
+    ...rays.flatMap((at) => [
+      { path: at(0), lanes: 1, long: [0.8, 1], w: [6, 9], streaks: 0.3 },
+      { path: at(3), wide: 1, lanes: 1, long: [0.5, 0.9], w: [2.5, 4], gain: -24, streaks: 0 },
+      { path: at(-2), wide: 1.5, lanes: 2, long: [0.4, 0.9], w: [2.5, 4.2], gain: 26, streaks: 0 },
+    ]),
+  ];
+  return brushed(w, h, img, [
+    { w: 14, len: [3, 7], tol: 0, gap: 0.78, jitter: 12, bristles: 1 },
+    { w: 6, len: [4, 10], tol: 150, gap: 1.6, jitter: 12, bristles: 1 },
+  ], { runs, skip: (x, y) => Math.hypot(x - c, y - c) > 136, sigma: 3, edge: 0.5, bright: 82, cut: { long: [20, 90], thick: [1.5, 5], min: 20 } });
 };
 
 /** Passengers, cut in ink: a hat and shoulders is all a lit window gives you. */
@@ -429,9 +555,9 @@ function coach() {
     [[270, 0], [270, 12]].map(([x, d]) => tube([[x, 342, 50 + d], [330, 366 + d * 0.4, 50 + d], [450, 368 + d * 0.4, 50 + d], [570, 366 + d * 0.4, 50 + d], [900 - x, 342, 50 + d]], 2.200, m.steel, { seg: 60 })),
     [340, 560].map((x) => rod([x, 342, 40], [x, 370, 60], 3, m.iron)), box(372, 344, 96, 22, 50, m.iron, 20, 4), rivets([[380, 350], [460, 350]], 10, 1.500, m.silver, 46), turned(356, [[486, 3], [490, 9], [538, 9], [542, 3], [556, 3]], m.iron, { z: 40 }),
     [163, 737].map((c) => [
-      tube([[c - 92, 352, 30], [c - 60, 340, 30], [c, 336, 30], [c + 60, 340, 30], [c + 92, 352, 30]], 4.600, m.iron, { flat: 2 }), tube([[c - 88, 362, 30], [c - 40, 374, 30], [c + 40, 374, 30], [c + 88, 362, 30]], 4, m.steel, { flat: 2 }),
+      tube([[c - 92, 352, 30], [c - 60, 340, 30], [c, 336, 30], [c + 60, 340, 30], [c + 92, 352, 30]], blunt(4.6), m.iron, { flat: 2, seg: 70 }), tube([[c - 88, 362, 30], [c - 40, 374, 30], [c + 40, 374, 30], [c + 88, 362, 30]], blunt(4), m.steel, { flat: 2, seg: 70 }),
       spring(c, 350, 30, m, 40), box(c - 6, 338, 12, 42, 20, m.iron, 30),
-      [-43, 43].map((d) => [box(c + d - 13, 340, 26, 32, 30, m.iron, 26), lathe3z(c + d, 356, [[12, 0], [12, 4], [8, 8], [0.1, 9]], m.silver, 42)]),
+      [-43, 43].map((d) => [box(c + d - 13, 340, 26, 32, 30, m.iron, 26, 8), lathe3z(c + d, 356, [[12, 0], [12, 4], [8, 8], [0.1, 9]], m.silver, 42)]),
       [-1, 1].map((k) => [tube([[c + k * 92, 340, 40], [c + k * 90, 360, 40], [c + k * 92, 378, 40]], 3, m.steel)]),
     ]),
   );
@@ -449,7 +575,18 @@ export default {
   carriage() {
     const [w, h, res, k] = [900, 400, 1.35, 2];
     let img = grade(expose(coach(), w, h, { res: res * k, key: 1.35, dome: 0.85, warm: 0xe9edff }), { contrast: 1.16, gold: 0.75, amount: 0.4 });
-    img = glaze(img, res * k, (g) => {
+    const lamps = (g) => {
+      for (let i = 0; i < 8; i++) lamplight(g, 111 + i * 94, 180, 30, 50);
+      for (let i = 0; i < 15; i++) lamplight(g, 123 + i * 46.5, 52, 15, 11);
+      g.globalCompositeOperation = "overlay";
+      for (let i = 0; i < 8; i++) glow(g, 111 + i * 94, 246, 52, P.gold, 0.75);
+      for (let i = 0; i < 5; i++) glow(g, 66 + i * 188, 176, 34, P.straw, 0.8);
+      glow(g, 38, 150, 40, P.gold, 0.8);
+      glow(g, 862, 150, 40, P.gold, 0.8);
+    };
+    const settle = (study) => resize(rough(glaze(study, res * k, lamps), { seed: 14, k, local: 0.5, radius: 9, wander: 1.5, line: 1.7, ink: 1, tint: 0.24, blotch: 20 }), Math.round(w * res), Math.round(h * res));
+    const lines = settle(img);
+    img = settle(glaze(img, res * k, (g) => {
       const r = rng(9);
       dry(g, r, [[20, 92], [450, 90], [880, 92]], 20, 420, MOON, { alpha: [0.08, 0.5], w: [0.5, 2.6], len: [0.04, 0.2] });
       dry(g, r, [[40, 74], [860, 74]], 12, 200, HOLLOW, { alpha: [0.1, 0.5], w: [0.6, 3], len: [0.03, 0.14] });
@@ -460,25 +597,27 @@ export default {
         dry(g, r, [[x + 30, 318], [x + 80, 260]], 24, 40, HOLLOW, { alpha: [0.1, 0.5], w: [1, 4], len: [0.1, 0.4] });
       }
       dry(g, r, [[60, 314], [840, 314]], 8, 200, EMBER, { alpha: [0.1, 0.6], len: [0.03, 0.12] });
-    }, { gilt: true });
-    img = glaze(img, res * k, (g) => {
-      for (let i = 0; i < 8; i++) lamplight(g, 111 + i * 94, 180, 30, 50);
-      for (let i = 0; i < 15; i++) lamplight(g, 123 + i * 46.5, 52, 15, 11);
-      g.globalCompositeOperation = "overlay";
-      for (let i = 0; i < 8; i++) glow(g, 111 + i * 94, 246, 52, P.gold, 0.75);
-      for (let i = 0; i < 5; i++) glow(g, 66 + i * 188, 176, 34, P.straw, 0.8);
-      glow(g, 38, 150, 40, P.gold, 0.8);
-      glow(g, 862, 150, 40, P.gold, 0.8);
-    });
-    img = rough(img, { seed: 14, k, local: 0.5, radius: 9, wander: 1.5, line: 1.7, ink: 1, tint: 0.24, blotch: 20 });
-    img = resize(img, Math.round(w * res), Math.round(h * res));
-    return finish(w, h, img, [
-      { w: 20, len: [3, 8], tol: 0, gap: 0.95, jitter: 9, bristles: 4 },
-      { w: 10, len: [3, 9], tol: 40, gap: 1, jitter: 11, bristles: 3 },
-      { w: 5.2, len: [2, 12], tol: 84, gap: 1.35, jitter: 10, bristles: 1 },
-      { w: 2.8, len: [3, 16], tol: 122, gap: 1.8, jitter: 8 },
-      { w: 1.6, len: [6, 20], tol: 190, gap: 3, jitter: 6 },
-    ], { detail: (_x, y) => (y > 345 * res ? 1.5 : y > 150 * res && y < 232 * res ? 0.72 : 1.45) });
+    }, { gilt: true }));
+    const bays = run(8, (i) => 81 + i * 94);
+    const runs = [
+      // the roof in long sweeps, the rails and sill along their length, each panel dragged across its field
+      { path: [[14, 78], [450, 77], [886, 78]], wide: 46, lanes: 40, long: [0.07, 0.2], w: [8, 15], gain: 8 },
+      { path: [[14, 96], [450, 96], [886, 96]], wide: 12, lanes: 18, long: [0.07, 0.2], w: [5, 9], gain: 26, turn: 120 },
+      { path: [[90, 33], [810, 33]], wide: 7, lanes: 9, long: [0.08, 0.2], w: [4, 8] },
+      { path: [[44, 337], [856, 337]], wide: 12, lanes: 16, long: [0.06, 0.18], w: [6, 10] },
+      ...run(30, (i) => ({ path: [[24 + i * 29.4, 102], [27 + i * 29.1, 86], [32 + i * 28.8, 68]], long: [0.6, 0.95], w: [2, 3.6], tones: ["#5a68b8", "#7f8bd0", "#2c3a80", "#a9b2e0"] })),
+      ...bays.map((x) => ({ path: [[x - 2, 302], [x + 62, 252]], wide: 50, lanes: 8, long: [0.3, 0.75], w: [6, 11], gain: 4 })),
+      ...run(9, (i) => ({ path: [[64 + i * 94, 118], [64 + i * 94, 238]], wide: 16, lanes: 4, long: [0.25, 0.6], w: [6, 10] })),
+    ];
+    const globes = [...run(5, (i) => [64 + i * 188 + (i === 0 ? 2 : i === 4 ? -2 : 0), 179, 5.5, 11]), [38, 142, 8, 14], [862, 142, 8, 14]];
+    const chased = [...run(4, (i) => scrolls(205 + i * 188, 278, 0.36, GILT)), ...globes.map((g) => globe(...g))].flat();
+    const skip = (x, y) => (y > 63 && y < 98) || globes.some(([gx, gy, r, tall]) => Math.abs(x - gx) < r + 3 && Math.abs(y - gy) < tall + 5) || (y > 266 && y < 292 && (((x - 205) % 188) + 282) % 188 > 64 && (((x - 205) % 188) + 282) % 188 < 124);
+    return brushed(w, h, img, [
+      { w: 22, len: [3, 8], tol: 0, gap: 0.84, jitter: 9, bristles: 4 },
+      { w: 11, len: [4, 10], tol: 50, gap: 1.05, jitter: 12, bristles: 2 },
+      { w: 5.6, len: [4, 12], tol: 104, gap: 1.35, jitter: 11, bristles: 1 },
+      { w: 3.4, len: [4, 14], tol: 170, gap: 2.2, jitter: 8, bristles: 1 },
+    ], { lines, runs, detail: (_x, y) => (y > 345 * res ? 1.4 : y > 120 * res && y < 232 * res ? 0.85 : 1.2), skip, bright: 80, cut: { mix: 0.5 }, chased, panes: [...bays.map((x) => [x + 3, 140, 54, 87]), ...run(15, (i) => [109 + i * 46.5, 42, 28, 18])] });
   },
   /** Billows as a height field, moonlit from the upper left, furnace-lit from below. */
   puff() {
@@ -516,23 +655,71 @@ export default {
         return [...c, z > cutoff + 8 * n.fbm(x / 13, y / 13, 2) ? 255 : 0];
       });
     const flow = (x, y) => { const [u, v] = [x / res, y / res]; return Math.atan2(height(u + 4, v) - height(u - 4, v), -(height(u, v + 4) - height(u, v - 4))) + 0.35; };
-    const over = { accents: ACCENT.bloom, accentRate: 0.24, flow, flowWeight: 2.4, specks: 90, edge: 0.22 };
-    const veil = (grow, cutoff, seed, gap, wide) => paint(cloud(grow, cutoff, 0.7), { ...over, layers: [{ w: wide, len: [4, 9], tol: 0, gap, jitter: 13, bristles: 3 }], seed, quant: 17, specks: 0 });
-    const [far, near] = [veil(1.13, 9, 5, 1.5, 10), veil(1.06, 9, 9, 1.2, 10)];
+    const over = { brush: true, accents: ACCENT.bloom, accentRate: 0.24, accentMix: 0.4, flow, flowWeight: 2.4, edge: 0.22, sigma: 4, quant: 14 };
+    // wisps first, thin and wide apart, then the body of the smoke
+    const veil = (grow, cutoff, seed, gap, wide) => paint(cloud(grow, cutoff, 0.7), { ...over, layers: [{ w: wide, len: [4, 8], tol: 0, gap, jitter: 13, bristles: 2 }], seed });
+    const [far, near] = [veil(1.13, 9, 5, 0.95, 15), veil(1.06, 9, 9, 0.85, 14)];
     const img = cloud(0.98, 22, 0.35);
-    const body = finish(w, h, img, [
-      { w: 17, len: [3, 7], tol: 0, gap: 1, jitter: 11, bristles: 6 },
-      { w: 9, len: [2, 8], tol: 34, gap: 1.05, jitter: 12, bristles: 4 },
-      { w: 4, len: [3, 9], tol: 56, gap: 1.6, jitter: 11, bristles: 2 },
-      { w: 1.8, len: [4, 12], tol: 90, gap: 4, jitter: 9 },
-    ], over);
+    const body = paint(img, { ...over, seed: 11, layers: [
+      { w: 24, len: [3, 6], tol: 0, gap: 0.62, jitter: 10, bristles: 5 },
+      { w: 13, len: [4, 8], tol: 38, gap: 0.9, jitter: 12, bristles: 3 },
+      { w: 6, len: [4, 10], tol: 66, gap: 1.4, jitter: 11, bristles: 1 },
+    ] });
+    // each billow is closed with a few loaded pulls that roll round it with the smoke
+    const e = easel(img, { seed: 12, quant: 12, accents: ACCENT.bloom, accentRate: 0.2, accentMix: 0.35, slack: 3, punch: 0.12 });
+    const q = e.r;
+    const roll = (x, y, long) => {
+      const line = [[x, y]];
+      for (let k = 0; k < long; k += 5) {
+        const t = flow(x, y);
+        [x, y] = [x + Math.cos(t) * 5, y + Math.sin(t) * 5];
+        line.push([x, y]);
+      }
+      return line;
+    };
+    for (const [count, wide, long, gain] of [[80, [9, 16], [40, 90], 0], [50, [4, 8], [30, 80], 9]])
+      for (let k = 0; k < count; k++) {
+        const [cx, cy, R] = q.pick(lobes);
+        const [t, d] = [q() * TAU, R * q.range(0.35, 1)];
+        e.stroke(roll((cx + Math.cos(t) * d) * res, (cy + Math.sin(t) * d) * res, q.range(...long)), q.range(...wide), { turn: 95, streaks: gain ? 0 : 1, jitter: 8, gain });
+      }
+    // then the round of every billow that shows: its shade below, its light over the crown
+    const mine = (i, x, y) => { const z = ([cx, cy, R]) => { const d = 1 - ((x - cx) ** 2 + (y - cy) ** 2) / (R * R); return d > 0 ? Math.sqrt(d) * R : -9; }; return lobes.every((l, j) => j === i || z(l) < z(lobes[i]) + 3); };
+    const sweep = (i, a, b, k, tones, wide, mix) => {
+      const [cx, cy, R] = lobes[i];
+      const line = [];
+      for (let t = 0; t <= 1; t += 5 / (R * Math.abs(b - a))) {
+        const [x, y] = [cx + Math.cos(a + (b - a) * t) * R * (k - t * 0.1), cy + Math.sin(a + (b - a) * t) * R * (k - t * 0.1)];
+        const [u, v] = [Math.round(x * res), Math.round(y * res)];
+        if (mine(i, x, y) && img.data[(v * img.width + u) * 4 + 3]) line.push([x * res, y * res]);
+        else if (line.length) break;
+      }
+      if (line.length < 4) return;
+      const [u, v] = line[line.length >> 1].map(Math.round);
+      const c = blend([...img.data.subarray((v * img.width + u) * 4, (v * img.width + u) * 4 + 3)], q.pick(tones), mix * q.range(0.7, 1.2));
+      e.work.lay(line, `#${c.map((n) => Math.max(0, Math.min(255, Math.round((n + q.gauss() * 7) / 10) * 10)).toString(16).padStart(2, "0")).join("")}`, wide * q.range(0.8, 1.2));
+    };
+    for (const [i, [, cy, R]] of lobes.entries()) {
+      const low = Math.max(0, (cy - 120) / 100);
+      for (const k of [0.88, 0.66]) sweep(i, q.range(1.9, 2.7), q.range(0.5, 1.1), k, low > 0.6 ? ["#c99a5a", "#7a6ab4", "#d8a48c"] : ["#6a62b4", "#7f7ac8", "#8a6fb0"], R * 0.17, 0.2);
+      for (const [k, wide, mix] of [[0.62, 0.24, 0.35], [0.74, 0.2, 0.45], [0.9, 0.22, 0.7], [0.86, 0.09, 0.95]]) sweep(i, q.range(3, 3.5), q.range(5.2, 5.9), k, ["#f3eee2", "#fbf8ef", "#dfe2f6"], R * wide, mix * (1 - low * 0.55));
+    }
     const veils = [[far, 0.22], [near, 0.42]].map(([v, o]) => `<g opacity="${o}">${pack(v.body)}</g>`).join("");
-    return { ...body, svg: body.svg.replace(/(<svg[^>]*>)/, `$1${veils}`), count: body.count + far.count + near.count };
+    return { svg: plate(w, h, res, veils, pack(body.body), e.work.svg()), study: img, count: body.count + far.count + near.count + e.work.count };
   },
   loco() {
     const [w, h, res, k] = [1300, 560, 1.3, 2];
     let img = grade(expose(locomotive(), w, h, { res: res * k, key: 1.35, dome: 0.85, warm: 0xe9edff }), { contrast: 1.16, gold: 0.75, amount: 0.4 });
-    img = glaze(img, res * k, (g) => {
+    const lamps = (g) => {
+      for (const x of [351, 423]) lamplight(g, x, 226, 25, 52);
+      lamplight(g, 1171, 200, 16, 17);
+      g.globalCompositeOperation = "overlay";
+      for (const [x, y, rad, a] of [[352, 236, 70, 0.6], [424, 236, 70, 0.6], [388, 440, 110, 0.7], [506, 300, 80, 0.7], [1171, 202, 60, 0.7], [1150, 290, 70, 0.6]]) glow(g, x, y, rad, P.gold, a);
+    };
+    const settle = (study) => resize(rough(glaze(study, res * k, lamps), { seed: 6, k, local: 0.55, radius: 9, wander: 1.5, line: 1.7, ink: 1, tint: 0.24, blotch: 20 }), Math.round(w * res), Math.round(h * res));
+    // the pulls along the metal are found before moonlight is dragged over the enamel
+    const lines = settle(img);
+    img = settle(glaze(img, res * k, (g) => {
       const r = rng(31);
       // moonlight dragged across the enamel, hollows sunk under it
       dry(g, r, [[478, 256], [760, 254], [1026, 257]], 26, 420, MOON, { alpha: [0.15, 0.7], w: [0.5, 2.6] });
@@ -550,22 +737,29 @@ export default {
       dry(g, r, [[964, 454], [1104, 454]], 8, 60, EMBER, { alpha: [0.2, 0.6] });
       dry(g, r, [[1040, 100], [1062, 170]], 18, 80, MOON, { alpha: [0.1, 0.6] });
       dry(g, r, [[1128, 104], [1102, 170]], 14, 60, EMBER, { alpha: [0.1, 0.4] });
-    }, { gilt: true });
-    img = glaze(img, res * k, (g) => {
-      for (const x of [351, 423]) lamplight(g, x, 226, 25, 52);
-      lamplight(g, 1171, 200, 16, 17);
-      g.globalCompositeOperation = "overlay";
-      for (const [x, y, rad, a] of [[352, 236, 70, 0.6], [424, 236, 70, 0.6], [388, 440, 110, 0.7], [506, 300, 80, 0.7], [1171, 202, 60, 0.7], [1150, 290, 70, 0.6]]) glow(g, x, y, rad, P.gold, a);
-    });
-    img = rough(img, { seed: 6, k, local: 0.55, radius: 9, wander: 1.5, line: 1.7, ink: 1, tint: 0.24, blotch: 20 });
-    img = resize(img, Math.round(w * res), Math.round(h * res));
+    }, { gilt: true }));
+    const runs = [
+      // the barrel, board by board between its hoops: broad half-lights, then the moon along the top
+      ...[[494, 584], [604, 732], [752, 836], [856, 942], [962, 1014], [1042, 1104]].flatMap(([a, b]) => [
+        { path: [[a, 312], [b, 312]], wide: 136, lanes: 17, long: [0.55, 0.95], w: [9, 15] },
+        { path: [[a, 251], [b, 250]], wide: 24, lanes: 8, long: [0.5, 1], w: [5, 10], gain: 44, turn: 120 },
+        { path: [[a, 375], [b, 376]], wide: 9, lanes: 3, long: [0.3, 0.8], w: [3, 6], tones: ["#7a4c22", "#a86e28", "#5c3a2c", "#8c5f34"] },
+      ]),
+      { path: [[276, 151], [300, 134], [346, 123], [388, 120], [430, 122], [480, 135], [504, 151]], wide: 14, lanes: 12, long: [0.2, 0.5], w: [6, 11], gain: 6 },
+      { path: [[300, 435], [1160, 435]], wide: 12, lanes: 16, long: [0.08, 0.24], w: [6, 10] },
+      { path: [[24, 252], [284, 252]], wide: 12, lanes: 10, long: [0.2, 0.5], w: [6, 10] },
+      { path: [[978, 430], [1088, 430]], wide: 54, lanes: 9, long: [0.5, 0.95], w: [7, 12], gain: 6 },
+      { path: [[978, 455], [1088, 456]], wide: 7, lanes: 3, long: [0.4, 0.9], w: [4, 7], tones: ["#7a4c22", "#a86e28", "#c08a3c"] },
+      ...[[56, 150, 96], [170, 262, 96]].map(([a, b]) => ({ path: [[a, 396], [b, 290]], wide: 100, lanes: 12, long: [0.3, 0.7], w: [8, 15] })),
+      { path: [[318, 404], [440, 306]], wide: 90, lanes: 11, long: [0.25, 0.6], w: [8, 14] },
+      ...[[312, 170, 276], [463, 170, 276]].map(([x, a, b]) => ({ path: [[x, a], [x + 1, b]], wide: 14, lanes: 5, long: [0.4, 0.8], w: [6, 10], gain: 16 })),
+    ];
     const spot = (x, y) => (y < 460 * res && x > 300 * res ? 1.05 : 1.4);
-    return finish(w, h, img, [
-      { w: 22, len: [3, 8], tol: 0, gap: 0.95, jitter: 9, bristles: 4 },
-      { w: 11, len: [3, 9], tol: 40, gap: 1, jitter: 11, bristles: 3 },
-      { w: 5.5, len: [2, 12], tol: 88, gap: 1.35, jitter: 10, bristles: 1 },
-      { w: 2.8, len: [3, 16], tol: 128, gap: 1.8, jitter: 8 },
-      { w: 1.6, len: [6, 20], tol: 200, gap: 3, jitter: 6 },
-    ], { detail: spot });
+    return brushed(w, h, img, [
+      { w: 24, len: [3, 8], tol: 0, gap: 0.84, jitter: 9, bristles: 4 },
+      { w: 12, len: [4, 10], tol: 50, gap: 1.05, jitter: 12, bristles: 2 },
+      { w: 6, len: [4, 12], tol: 112, gap: 1.35, jitter: 11, bristles: 1 },
+      { w: 3.5, len: [4, 14], tol: 180, gap: 2.2, jitter: 8, bristles: 1 },
+    ], { lines, runs, chased: scrolls(1033, 428, 0.4, SILVER), detail: spot, panes: [[327, 190, 48, 89], [399, 190, 48, 89], [1155, 186, 32]], skip: (x, y) => x > 1004 && x < 1062 && y > 410 && y < 446 });
   },
 };

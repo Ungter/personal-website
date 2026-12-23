@@ -99,12 +99,12 @@ function lens() {
 function glints(res) {
   const r = rng(44);
   const { c, R } = LENS;
-  const arc = (rad, a, b) => { const p = (t, w) => ((c + Math.cos(t) * w) * res).toFixed(0) + " " + ((c + Math.sin(t) * w) * res).toFixed(0); return "M" + p(a, rad) + "A" + (rad * res).toFixed(0) + " " + (rad * res).toFixed(0) + " 0 0 1 " + p(b, rad); };
-  const pass = (n, a, b, r0, r1, tone, alpha) => many(n, () => { const m = r.range(a, b); const l = r.range(0.06, 0.34); return "<path stroke=\"" + tone + "\" stroke-width=\"" + r.range(1, 4.5).toFixed(1) + "\" opacity=\"" + (alpha * r.range(0.4, 1)).toFixed(2) + "\" d=\"" + arc(r.range(r0, r1), m - l, m + l) + "\"/>"; }).join("");
-  return "<g fill=\"none\" stroke-linecap=\"round\">" + pass(46, -3, -1.75, R - 24, R - 3, P.chalk, 0.4) + pass(26, -2.6, -2, R - 44, R - 28, P.chalk, 0.2) + pass(34, 0.1, 1.5, R - 15, R - 3, P.periwinkle, 0.42) + pass(14, 0.5, 1.1, R - 20, R - 8, P.gold, 0.3) + pass(60, 0, TAU, R - 7, R, P.midnight, 0.34) + "</g>";
+  const arc = (rad, a, b) => { const n = Math.max(2, Math.ceil(Math.abs(b - a) / 0.07)); return "M" + many(n + 1, (i) => { const t = a + ((b - a) * i) / n; return ((c + Math.cos(t) * rad) * res).toFixed(1) + " " + ((c + Math.sin(t) * rad) * res).toFixed(1); }).join("L"); };
+  const pass = (n, a, b, r0, r1, tone, alpha) => many(n, () => { const m = r.range(a, b); const l = r.range(0.06, 0.34) * (r() < 0.4 ? -1 : 1); return "<path stroke=\"" + tone + "\" stroke-width=\"" + r.range(1.6, 6).toFixed(1) + "\" opacity=\"" + (alpha * r.range(0.4, 1)).toFixed(2) + "\" d=\"" + arc(r.range(r0, r1), m - l, m + l) + "\"/>"; }).join("");
+  return "<g data-brush=\"1\" fill=\"none\">" + pass(46, -3, -1.75, R - 24, R - 3, P.chalk, 0.4) + pass(26, -2.6, -2, R - 44, R - 28, P.chalk, 0.2) + pass(34, 0.1, 1.5, R - 15, R - 3, P.periwinkle, 0.42) + pass(14, 0.5, 1.1, R - 20, R - 8, P.gold, 0.3) + pass(44, 0, TAU, R - 7, R, P.midnight, 0.34) + "</g>";
 }
 
 export default {
-  watch: () => finish(1000, 1180, burnish(watch(), 1000, 1180, { res: 1.45 }), { marks: 500, fine: 1.35 }),
-  lens: () => finish(640, 640, burnish(lens(), 640, 640, { res: 1.9, lift: 0.05 }), { under: glints(1.9) }),
+  watch: () => finish(1000, 1180, burnish(watch(), 1000, 1180, { res: 1.45 }), { k: 1.15, fine: 1.08 }),
+  lens: () => finish(640, 640, burnish(lens(), 640, 640, { res: 1.9, lift: 0.05 }), { k: 1.3, under: glints(1.9) }),
 };

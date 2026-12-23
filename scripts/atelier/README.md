@@ -23,6 +23,8 @@ A plate file in `plates/` default-exports `{ "plate-name"() { return { svg, stud
 - Strokes cover less than a round-ended line of the same width: use smaller gaps on the broad coats (0.5 to 0.7) and longer strokes (`len` from 4 up), or the tails never show.
 - `bristles` is one body plus streaks inside it. 4 to 6 on broad coats, 2 to 3 in the middle, 1 on the finest.
 - Fewer, larger strokes read as paint. Raise `tol` and `gap` on the fine coats before dropping broad ones; every stroke costs the visitor drawing time.
+- For forms the hand already knows, lay the strokes yourself: `plates/helpers/pulls.js` for turned and cut things, `helpers/ribbon.js` for long curls, `window-hand.js` for forged metal and leaves.
+- A mask or a complex clip is applied to every stroke and is slow. Clip each letter on its own, or give the clipped group `opacity=".999"` so it is clipped once.
 - Order matters: a stroke's streaks lie on it and the next stroke covers both. Helpers that regroup paths by colour must leave `data-brush` groups in order.
 
 ## Units

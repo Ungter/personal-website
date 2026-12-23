@@ -4,6 +4,7 @@
 import { blend, P, ramp } from "../palette.js";
 import { noise2, rng } from "../painter.js";
 import { expose, material, surface, THREE } from "../studio.js";
+import { slim } from "./helpers/pigment.js";
 
 export const TAU = Math.PI * 2;
 export const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -143,7 +144,11 @@ export function blade(a, b, width, mat, { lobes = 4, z = 0, roll = 0.3, sag = 0,
   const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
   const len = Math.hypot(dx, dy);
   const [tx, ty] = [dx / len, dy / len];
-  return surface((t, v) => {
+  const spine = Array.from({ length: 13 }, (_, i) => {
+    const [along, bow] = [(i / 12) * len * 0.9, sag * len * Math.sin((Math.PI * i) / 12)];
+    return [a[0] + tx * along - ty * bow, a[1] + ty * along + tx * bow];
+  });
+  const leaf = surface((t, v) => {
     const s = v * 2 - 1;
     const e = Math.abs(s);
     const env = Math.sin(Math.PI * Math.min(1, 0.09 + t * 0.9)) ** 0.62 * (1 - 0.25 * t);
@@ -157,6 +162,12 @@ export function blade(a, b, width, mat, { lobes = 4, z = 0, roll = 0.3, sag = 0,
     const up = dome * width * env * (1 - e ** 2.2) + flute + rib + roll * len * 0.6 * Math.sin(Math.PI * clamp(t * 1.02 - 0.08)) ** 2 * t;
     return [a[0] + tx * along - ty * (s * half + bow), a[1] + ty * along + tx * (s * half + bow), z + up];
   }, 60, 22, mat);
+  return tells(leaf, { leaf: true, pts: spine, r: (t) => (width / 2) * Math.sin(Math.PI * Math.min(1, 0.09 + t * 0.9)) ** 0.62 * (1 - 0.25 * t), z: z + dome * width * 0.6 + roll * len * 0.2 });
+}
+/** Notes on a mesh how a brush would travel over it, for `forge` in window-hand.js. */
+export function tells(mesh, way) {
+  mesh.userData.way = way;
+  return mesh;
 }
 
 // ── ink ───────────────────────────────────────────────────────────────────
@@ -194,28 +205,6 @@ export function marks(u = 10) {
       }).join("") + "</g>",
   };
 }
-/** Dark ground under the strokes, drawn in rows, so no gap shows the page through. */
-export function ground(img, tone, step = 5) {
-  const { width: w, height: h, data } = img;
-  const solid = (x, y) => y >= 0 && y < h && data[(y * w + x) * 4 + 3] > 200;
-  let d = "";
-  let [px, py] = [0, 0];
-  for (let y = step; y < h; y += step) {
-    let from = -1;
-    for (let x = 0; x <= w; x++) {
-      const on = x < w && solid(x, y) && solid(x, y - step) && solid(x, y + step);
-      if (on && from < 0) from = x;
-      else if (!on && from >= 0) {
-        if (x - from > step * 2 + 2) {
-          d += (d ? "m" : "M") + (from + step - px) + " " + (y - py) + "h" + (x - from - step * 2);
-          [px, py] = [x - step, y];
-        }
-        from = -1;
-      }
-    }
-  }
-  return '<path stroke="' + tone + '" stroke-width="' + (step + 1) + '" d="' + d + '"/>';
-}
 /** Drops points a curve does not need. */
 function ease(pts, tol) {
   if (pts.length < 3) return pts;
@@ -229,8 +218,12 @@ function ease(pts, tol) {
   }
   return far < tol ? [p, q] : [...ease(pts.slice(0, at + 1), tol), ...ease(pts.slice(at), tol).slice(1)];
 }
-/** Same strokes, fewer bytes: straightened runs, short colours, neighbours chained by relative moves. */
+/**
+ * Same strokes, fewer bytes: straightened runs, short colours, neighbours chained by relative moves.
+ * Brushed coats only lose points: their strokes have an order and a direction.
+ */
 export function thrift(body, tol = 0.9) {
+  if (body.startsWith("<g data-brush")) return slim(body, tol);
   const sep = (v, first) => (v < 0 || first ? "" : " ") + v;
   return body.replace(/ d="([^"]+)"/g, (all, d) => {
     if (d.includes("h")) return all;
@@ -308,25 +301,6 @@ export function torn(w, h, depth, seed, step = 7) {
   return pts;
 }
 
-/** A thin turned ring drawn as an engraver would: dark edges, broken lights that follow the lamp. */
-export function hoop(m, cx, cy, q, w, tones, seed, res = 1) {
-  const r = rng(seed);
-  const n = noise2(seed);
-  const [dark, mid, lit, peak, under] = tones;
-  const lay = (off, lw, c, keep, gate) => {
-    for (let a = 0; a < TAU; ) {
-      const da = r.range(30, 150) / q;
-      const face = Math.cos(a + 2.25) ** 2 * 0.8 + 0.3 * n(a * 3, off);
-      if (r() < keep && (!gate || face > gate)) m.line(ease(arcOf(cx * res, cy * res, (q + off * w + r.gauss() * 0.12 * w) * res, a, a + da * 1.04), 0.25), r.pick(c), Math.max(0.6, lw * w * res * r.range(0.8, 1.2)));
-      a += da;
-    }
-  };
-  lay(0, 1.12, dark, 1);
-  lay(0.05, 0.72, mid, 0.97);
-  lay(-0.22, 0.34, under, 0.66);
-  lay(0.16, 0.36, lit, 0.7, 0.2);
-  lay(0.2, 0.22, peak, 0.8, 0.52);
-}
 export const HOOPS = {
   gold: [["#0b0a22", "#26192c"], ["#a8742a", P.ochre, "#7d5a28"], [P.gold, "#d9ab46"], [P.straw, P.bone], [P.sienna, "#5f3d20", P.plum]],
   silver: [[P.void, "#0e1438"], [P.slate, "#7a84a8", "#46507e"], [P.ash, "#9da3ba"], [P.chalk, P.bone], [P.ochre, "#2a3468", "#7d5a28"]],

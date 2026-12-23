@@ -1,6 +1,7 @@
-import { ACCENT, P, plate, ramp } from "../palette.js";
-import { noise2, paint, rng } from "../painter.js";
+import { ACCENT, plate, ramp } from "../palette.js";
+import { noise2, rng } from "../painter.js";
 import { THREE, ball, box, expose, grade, group, lathe, material, place, ring, spiral, surface, tube, volute } from "../studio.js";
+import { easel, edges, silhouette } from "./helpers/pulls.js";
 
 const TAU = Math.PI * 2;
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -209,22 +210,46 @@ export function burnish(model, W, H, { res = 1.7, seed = 4, lift = 0, bounce = 1
   return out;
 }
 
-/** Long loose hairs of light and ink over the paint: polish marks and scratches. */
-export function scratches(img, n, seed = 9, tones = ["#fffdf4", "#0a0d2a", "#e6bd4c"]) {
-  const r = rng(seed);
-  const { width: w, height: h, data } = img;
-  const on = (x, y) => x > 2 && y > 2 && x < w - 2 && y < h - 2 && data[((y | 0) * w + (x | 0)) * 4 + 3] > 250;
-  const by = {};
-  for (let i = 0; i < n; i++) {
-    let [x, y, a] = [r() * w, r() * h, r.range(-0.9, 0.5)];
-    const L = r.range(5, 26);
-    if (!on(x, y)) continue;
-    let d = "M" + (x | 0) + " " + (y | 0);
-    let m = 0;
-    for (let s = 0; s < 3; s++) { a += r.gauss() * 0.3; const [q, v] = [x + Math.cos(a) * L * 0.33, y + Math.sin(a) * L * 0.33]; if (!on(q, v)) break; x = q; y = v; d += "L" + (x | 0) + " " + (y | 0); m++; }
-    if (m) { const c = r.pick(tones); by[c] = (by[c] ?? "") + d; }
+/** Strokes of one paint and one brush become one path where nothing lies between them: same picture, quicker to draw. */
+function gather(svg) {
+  const list = [];
+  for (const [, tone, width, d] of svg.matchAll(/<path stroke="([^"]+)" stroke-width="([^"]+)" d="([^"]+)"\/>/g)) {
+    const n = d.match(/-?[\d.]+/g).map(Number);
+    let w = Number(width) < 3 ? Number(width) : Math.round(width);
+    let [x, y, x0, y0, x1, y1] = [n[0], n[1], n[0], n[1], n[0], n[1]];
+    for (let i = 2; i + 1 < n.length; i += 2) { x += n[i]; y += n[i + 1]; [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)]; }
+    // a stroke the form cut short is made slimmer too
+    if (w > 2) w = Math.max(1.5, Math.min(w, Math.round((x1 - x0 + y1 - y0) * 0.9) / 2));
+    const b = [x0 - w, y0 - w, x1 + w, y1 + w];
+    let home = null;
+    for (let i = list.length - 1; i >= Math.max(0, list.length - 260); i--) {
+      if (list[i].tone === tone && list[i].w === w && list[i].d.length < 24) { home = list[i]; break; }
+      if (list[i].boxes.some((o) => o[0] < b[2] && o[2] > b[0] && o[1] < b[3] && o[3] > b[1])) break;
+    }
+    if (home) { home.d.push(d); home.boxes.push(b); } else list.push({ tone, w, d: [d], boxes: [b] });
   }
-  return "<g fill=\"none\" stroke-linecap=\"round\" stroke-width=\"1\" opacity=\".55\">" + Object.entries(by).map(([c, d]) => "<path stroke=\"" + c + "\" d=\"" + d + "\"/>").join("") + "</g>";
+  return `<g data-brush="1" fill="none">${list.map((e) => `<path stroke="${e.tone}" stroke-width="${e.w}" d="${e.d.join("")}"/>`).join("")}</g>`;
+}
+/** The brush keeps a hair's breadth off the outline, which leaves an inked edge showing round every form. */
+function shy(img) {
+  const { width: w, height: h, data } = img;
+  const a = new Float32Array(w * h);
+  for (let i = 0; i < a.length; i++) a[i] = data[i * 4 + 3] / 255;
+  const soft = box3(a, w, h, 2);
+  const out = new ImageData(data.slice(), w, h);
+  for (let i = 0; i < a.length; i++) if (soft[i] < 0.72) out.data[i * 4 + 3] = 0;
+  return out;
+}
+/** A few loose hairs of light and ink over the paint: polish marks and scratches. */
+function scratches({ r, on, work }, n) {
+  for (let i = 0; i < n; ) {
+    const pts = [[r() * 2400, r() * 2400]];
+    if (!on(...pts[0])) { i += 0.05; continue; }
+    let a = r.range(-0.9, 0.5);
+    for (let s = 0; s < 3; s++) { a += r.gauss() * 0.3; const [x, y] = pts[s]; pts.push([x + Math.cos(a) * r.range(3, 10), y + Math.sin(a) * r.range(2, 8)]); }
+    if (pts.every(([x, y], s) => on(x, y) && (!s || on((x + pts[s - 1][0]) / 2, (y + pts[s - 1][1]) / 2)))) work.lay(pts, r.pick(["#d9d6d2", "#0f1433", "#c6a24a"]), r.pick([1, 1.5, 2]));
+    i++;
+  }
 }
 
 function thin(pts, tol) {
@@ -245,13 +270,6 @@ const trail = (pts) => {
   pts.slice(1).forEach(([x, y], i) => { d += (i ? (x - px < 0 ? "" : " ") : "l") + (x - px) + (y - py < 0 ? "" : " ") + (y - py); [px, py] = [x, y]; });
   return d;
 };
-/** Drop the points a bristle does not need: same picture, far fewer bytes. */
-const trim = (body, tol) => body.replace(/ d="(M[^"h]+)"/g, (_, d) => " d=\"" + d.split("M").slice(1).map((line) => {
-  const n = line.match(/-?\d+/g).map(Number);
-  const pts = [[n[0], n[1]]];
-  for (let i = 2; i < n.length; i += 2) pts.push([pts[pts.length - 1][0] + n[i], pts[pts.length - 1][1] + n[i + 1]]);
-  return trail(thin(pts, tol));
-}).join("") + "\"").replace(/#(.)\1(.)\2(.)\3/g, "#$1$2$3");
 /** Dark cut-out behind the paint: closes thin parts and leaves an inked contour. */
 function contour(img) {
   const { width: w, height: h, data } = img;
@@ -276,22 +294,148 @@ function contour(img) {
       let p = list.pop();
       while (p) { loop.push(p); p = next.get(p[1] * (w + 1) + p[0])?.pop(); }
       if (loop.length < 12) continue;
+      // half way along each pixel's side the stairs of a slanting edge fall into line
+      for (let i = 0; i < loop.length - 1; i++) loop[i] = [(loop[i][0] + loop[i + 1][0]) / 2, (loop[i][1] + loop[i + 1][1]) / 2];
+      loop[loop.length - 1] = loop[0];
       const half = loop.length >> 1;
       d += trail([...thin(loop.slice(0, half + 1), 0.8), ...thin(loop.slice(half), 0.8).slice(1)]) + "z";
     }
   return "<path fill=\"#0b0f2c\" fill-rule=\"evenodd\" d=\"" + d + "\"/>";
 }
 
-export const finish = (w, h, img, { extra = "", under = "", marks = 260, fine = 1, ...over } = {}) => {
-  const layers = [
-    { w: 26, len: [2, 5], tol: 0, gap: 0.75, jitter: 11, bristles: 2 },
-    { w: 13, len: [2, 6], tol: 0, gap: 1.25, jitter: 11, bristles: 2 },
-    { w: 7, len: [2, 8], tol: 40, gap: 1.75, jitter: 10, bristles: 2 },
-    { w: 4, len: [2, 9], tol: 58 * fine, gap: 2.15, jitter: 9 },
-    { w: 2, len: [3, 14], tol: 100 * fine, gap: 3.5, jitter: 5 },
-  ];
-  const p = paint(img, { layers, quant: 17, accents: ACCENT.metal, accentRate: 0.13, accentMix: 0.42, sigma: 3, seed: 7, edge: 0.85, specks: 900, speckTones: [P.straw, P.umber, P.midnight, P.chalk], ...over });
-  return { svg: plate(w, h, img.width / w, under, contour(img), trim(p.body, 0.95), scratches(img, marks), extra), study: img, count: p.count };
+/** How the light lies on the form: which way each passage runs, and at one size, where it crests (+) or sinks (-). */
+function read(img, s, bend = () => null) {
+  const { width: w, height: h, data } = img;
+  const [m, a] = [new Float32Array(w * h), new Float32Array(w * h)];
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) { a[i] = data[p + 3] / 255; m[i] = a[i] * (0.3 * data[p] + 0.59 * data[p + 1] + 0.11 * data[p + 2]); }
+  const soft = (v) => box3(box3(v, w, h, s), w, h, s);
+  const [L, A] = [soft(m), soft(a)];
+  for (let i = 0; i < L.length; i++) L[i] /= Math.max(0.02, A[i]);
+  const [crest, way, C, S] = [0, 1, 2, 3].map(() => new Float32Array(w * h));
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      if (a[i] < 0.5) continue;
+      const [xx, yy, xy] = [L[i + 1] + L[i - 1] - 2 * L[i], L[i + w] + L[i - w] - 2 * L[i], (L[i + w + 1] + L[i - w - 1] - L[i - w + 1] - L[i + w - 1]) / 4];
+      const [mean, root] = [(xx + yy) / 2, Math.hypot((xx - yy) / 2, xy)];
+      const turn = 0.5 * Math.atan2(2 * xy, xx - yy);
+      const up = root > mean;
+      // weighed against the tone it lies in: a glint in shadow counts for as much as one in the light
+      crest[i] = ((up ? root - mean : -mean - root) * s * s * 130) / (L[i] + 45);
+      way[i] = up ? turn : turn + Math.PI / 2;
+      const [gx, gy] = [L[i + 1] - L[i - 1], L[i + w] - L[i - w]];
+      C[i] = gy * gy - gx * gx;
+      S[i] = -2 * gx * gy;
+    }
+  const [e, f] = [soft(C), soft(S)];
+  return { w, h, crest, way, flow(x, y) { const i = (y | 0) * w + (x | 0); const a = bend(x, y); return 0.5 * Math.atan2(f[i] + (a === null ? 0 : 160 * Math.sin(2 * a)), e[i] + (a === null ? 0 : 160 * Math.cos(2 * a))); } };
+}
+/** Lines along the crests (sign 1) or the hollows (-1), strongest first, never two in one groove. */
+function creases({ w, h, crest, way }, sign, least, apart) {
+  const at = (x, y) => (y | 0) * w + (x | 0);
+  const v = (x, y) => (x < 2 || y < 2 || x >= w - 2 || y >= h - 2 ? 0 : sign * crest[at(x, y)]);
+  const seeds = [];
+  for (let y = 2; y < h - 2; y++)
+    for (let x = 2; x < w - 2; x++) {
+      const q = v(x, y);
+      if (q < least) continue;
+      const [nx, ny] = [-Math.sin(way[at(x, y)]) * 1.4, Math.cos(way[at(x, y)]) * 1.4];
+      if (q >= v(x + nx + 0.5, y + ny + 0.5) && q >= v(x - nx + 0.5, y - ny + 0.5)) seeds.push([q, x + 0.5, y + 0.5]);
+    }
+  const taken = new Uint8Array(w * h);
+  const lines = [];
+  for (const [q, sx, sy] of seeds.sort((m, n) => n[0] - m[0])) {
+    if (taken[at(sx, sy)]) continue;
+    const arms = [1, -1].map((dir) => {
+      const arm = [];
+      let [x, y, a] = [sx, sy, way[at(sx, sy)] + (dir < 0 ? Math.PI : 0)];
+      for (let k = 0; k < 200; k++) {
+        x += Math.cos(a) * 2;
+        y += Math.sin(a) * 2;
+        const [nx, ny] = [-Math.sin(a), Math.cos(a)];
+        const o = [-1, 0, 1].reduce((m, n) => (v(x + nx * n, y + ny * n) > v(x + nx * m, y + ny * m) ? n : m), 0) * 0.7;
+        x += nx * o;
+        y += ny * o;
+        if (v(x, y) < least * 0.4 || taken[at(x, y)]) break;
+        let b = way[at(x, y)];
+        if (Math.cos(b - a) < 0) b += Math.PI;
+        if (Math.cos(b - a) < 0.55) break;
+        a += Math.atan2(Math.sin(b - a), Math.cos(b - a)) * 0.7;
+        arm.push([x, y]);
+      }
+      return arm;
+    });
+    const line = [...arms[1].reverse(), [sx, sy], ...arms[0]];
+    for (const [x, y] of line) for (let j = -apart; j <= apart; j++) for (let i = -apart; i <= apart; i++) if (i * i + j * j <= apart * apart) taken[at(clamp(x + i, 0, w - 1), clamp(y + j, 0, h - 1))] = 1;
+    lines.push([q, line]);
+  }
+  return lines;
+}
+
+/**
+ * Chased metal by hand. Broad pulls block in the mass along the form; then each
+ * hollow is drawn in dark and each crest in thick light, pressed where the
+ * ornament springs and lifted down its length. `k` is the size of the brushes.
+ */
+export const finish = (w, h, img, { extra = "", under = "", bed = "", marks = 16, k = 1, fine = 1, seed = 7, flow, detail = () => 1 } = {}) => {
+  const hand = easel(shy(img), { seed, quant: 17, accents: ACCENT.metal, accentRate: 0.14, accentMix: 0.4, punch: 0.2, slack: 0.5 });
+  const { r, on } = hand;
+  const forms = [2, 1, 6].map((s) => read(img, Math.max(1, Math.round(s * k)), flow));
+  const block = (form, { w: wide, len, gap, tol, ...how }) => {
+    const size = wide * k;
+    const starts = [];
+    for (let y = 0; y < img.height; y += size * gap) for (let x = 0; x < img.width; x += size * gap) { const p = [x + r() * size * gap, y + r() * size * gap]; if (on(...p)) starts.push([r(), ...p]); }
+    for (const [, sx, sy] of starts.sort((a, b) => a[0] - b[0])) {
+      const pts = [[sx, sy]];
+      let [x, y, a] = [sx, sy, form.flow(sx, sy) + (r() < 0.3 ? Math.PI : 0)];
+      for (let i = Math.round(r.range(...len)); i > 0; i--) {
+        x += Math.cos(a) * size * 0.6;
+        y += Math.sin(a) * size * 0.6;
+        if (!on(x, y)) break;
+        pts.push([x, y]);
+        let b = form.flow(x, y);
+        if (Math.cos(b - a) < 0) b += Math.PI;
+        if (Math.cos(b - a) < 0.5) break;
+        a = b;
+      }
+      if (pts.length > 1) hand.stroke(pts, size * Math.min(1, detail(sx, sy)), { tol: tol * detail(sx, sy) * fine, ...how });
+    }
+  };
+  const chase = (form, sign, { w: wide, least, long, tol, ...how }) => {
+    for (const [q, line] of creases(form, sign, least * fine, Math.max(2, Math.round(wide * k * 0.55)))) {
+      if (line.length < (sign < 0 ? 9 : q > least * 2.5 ? 3 : 7)) continue;
+      // the brush is pressed on at the stronger end
+      const pull = r() < 0.75 === (line.length - line.findIndex(([x, y]) => sign * form.crest[(y | 0) * form.w + (x | 0)] >= q * 0.9) < line.length / 2) ? line.reverse() : line;
+      for (let i = 0; i < pull.length - 3; ) {
+        let n = Math.round((r.range(...long) * k) / 2);
+        if (pull.length - i - n < 5) n = pull.length - i;
+        const part = pull.slice(i, i + n + 1);
+        const [sx, sy] = part[0];
+        // never wider than a third of its length, or it would read as a dot
+        const size = Math.min(wide * k * Math.min(1, detail(sx, sy)) * clamp(0.7 + q / 90, 0.75, 1.5), part.length * 0.62);
+        hand.stroke(part, size, { tol: tol * detail(sx, sy) * fine, short: Math.min(4, part.length), least: Math.ceil(size * 1.5), ...how });
+        i += Math.max(3, Math.round(n * r.range(0.74, 0.92)));
+      }
+    }
+  };
+  block(forms[2], { w: 21, len: [5, 10], gap: 0.72, tol: 0, turn: 150, streaks: 1.4, jitter: 11, gain: -8 });
+  block(forms[0], { w: 10.5, len: [6, 13], gap: 0.9, tol: 84, turn: 120, streaks: 0.5, jitter: 11, gain: -8 });
+  block(forms[0], { w: 5.5, len: [8, 15], gap: 1.5, tol: 150, turn: 120, jitter: 10, gain: -8 });
+  for (const loop of silhouette(img, 1))
+    for (const run of edges(loop, 1.7 * k)) for (let i = 0; i < run.length - 2; ) {
+      const part = run.slice(i, i + Math.round(r.range(4, 10)));
+      const how = { tol: 90 * fine, least: 3, short: 3, turn: 170, jitter: 10, gain: -12 };
+      if (!hand.stroke(r() < 0.3 ? part.reverse() : part, 4.4 * k, how)) hand.stroke(part, 2.6 * k, { ...how, spill: 1.2 });
+      i += Math.max(2, Math.round(part.length * 0.8));
+    }
+  // whatever is still bare: beads, tips of leaves, the ends of a curl
+  block(forms[1], { w: 4, len: [3, 7], gap: 1, tol: 420, turn: 200, least: 2, jitter: 8, spill: 1.2 });
+  chase(forms[0], -1, { w: 4.4, least: 20, long: [24, 84], tol: 46, turn: 330, jitter: 9, gain: -22 });
+  chase(forms[0], 1, { w: 4.8, least: 20, long: [24, 84], tol: 46, turn: 250, streaks: 0.15, jitter: 10, gain: 3 });
+  chase(forms[1], -1, { w: 2.4, least: 20, long: [18, 60], tol: 88, turn: 330, jitter: 8, gain: -24 });
+  chase(forms[1], 1, { w: 2.6, least: 20, long: [18, 60], tol: 88, turn: 260, jitter: 9, gain: 8 });
+  scratches(hand, marks);
+  return { svg: plate(w, h, img.width / w, under, contour(img), bed, gather(hand.work.svg()), extra), study: img, count: hand.work.count };
 };
 
 /** Carved leaf: lobes that lean toward the tip, a raised rib, the end rolling forward. */
@@ -419,6 +563,23 @@ function beam() {
   function lathe3z2(x, y) { return [chasedRing(x, y, [[0.1, 22], [8, 20], [14, 12], [16, 2]], gold, gadroon(12), { amp: 2, z: 40, nu: 200 }), ball(x, y, 6, silver, 62)]; }
 }
 
+/** The two beaded rings of the hub: a comma of dark below each bead and one or two loaded touches of light on its shoulder. */
+function beading(res) {
+  const r = rng(31);
+  const o = [500 * res, 120 * res];
+  const lay = (pts, tone, width) => `<path stroke="${tone}" stroke-width="${width.toFixed(1)}" d="M${pts.map((p) => p.map((v) => v.toFixed(1)).join(" ")).join("L")}"/>`;
+  const row = (n, R, size, turn, lights, dark) => many(n, (i) => {
+    const a = ((i + turn) / n) * TAU + r.gauss() * 0.008;
+    const [x, y, s] = [o[0] + Math.cos(a) * R * res, o[1] + Math.sin(a) * R * res, size * res * r.range(0.88, 1.1)];
+    const arc = (k, b, c) => many(4, (j) => { const t = b + ((c - b) * j) / 3; return [x + Math.cos(t) * s * k, y + Math.sin(t) * s * k]; });
+    const v = r.gauss() * 0.3;
+    // the lamp stands at the upper left: beads on the far side keep more of their own colour
+    const lit = clamp(0.62 - 0.38 * Math.cos(a - 0.74));
+    return lay(arc(0.95, -0.5 + v, 2.5 + v), r.pick(dark), s * 0.6) + lay([[x - s * 0.5, y + s * 0.3], [x - s * 0.05, y - s * 0.05], [x + s * 0.45, y - s * 0.3]], r.pick(lights.slice(1)), s * 1.35) + (r() < lit ? lay([[x - s * 0.5, y - s * 0.02], [x - s * 0.22, y - s * 0.42], [x + s * 0.2, y - s * 0.44]], lights[0], s * r.range(0.45, 0.7)) : "");
+  }).join("");
+  return '<g data-brush="1" fill="none">' + row(44, 77.3, 4.7, 0.41, ["#fdf3d2", "#d9b566", "#c99a48", "#e8cd8c"], ["#1a1226", "#2c1c20"]) + row(40, 48, 3.4, 0.5, ["#fbeecb", "#c99a48", "#b98a44", "#dcc088"], ["#141030", "#2c1c20"]) + "</g>";
+}
+
 // ── pans ──────────────────────────────────────────────────────────────────
 const link = (a, b, r, mat, flat) => {
   const [dx, dy, dz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -499,6 +660,8 @@ function jewellery(res, img) {
   const facet = (pts, fill, o = 1) => { g.globalAlpha = o; g.fillStyle = fill; g.fill(new Path2D("M" + pts.map((p) => at(...p)).join("L") + "z")); };
   const poly = (pts, fill, o = 1) => "<path fill=\"" + fill + "\" opacity=\"" + o + "\" d=\"M" + pts.map((p) => at(...p)).join("L") + "z\"/>";
   const mix = (hexv, to, k) => "#" + new THREE.Color(hexv).lerp(new THREE.Color(to), k).getHexString();
+  const drag = (pts, tone, width) => "<path stroke=\"" + tone + "\" stroke-width=\"" + (res * width * r.range(0.85, 1.25)).toFixed(1) + "\" d=\"M" + pts.map((p) => at(...p)).join("L") + "\"/>";
+  const brushed = (body) => "<g data-brush=\"1\" fill=\"none\">" + body + "</g>";
   const cut = jewels.stones.map(([x, y, R, base]) => {
     const turn = r.range(0, 0.7);
     const out = many(8, (i) => { const a = turn + (i / 8) * TAU; const k = R * r.range(0.92, 1.05); return [x + Math.cos(a) * k, y + Math.sin(a) * k * 0.88]; });
@@ -515,14 +678,34 @@ function jewellery(res, img) {
     facet(top, mix(base, "#9fb0f0", 0.3));
     facet([top[4], top[5], top[6], top[7]], mix(base, "#ffffff", 0.72), 0.9);
     facet([top[0], top[1], top[2]], mix(base, "#070a1e", 0.45), 0.8);
-    const line = (list, tone, o) => "<path fill=\"none\" stroke=\"" + tone + "\" stroke-width=\"" + (res * 0.5).toFixed(1) + "\" stroke-linejoin=\"round\" opacity=\"" + o + "\" d=\"" + list.map((l) => "M" + l.map((p) => at(...p)).join("L")).join("") + "\"/>";
-    return line([[...out, out[0]]], "#080b24", 0.9) + line([1, 2, 3, 7, 0].map((i) => [out[i], top[i]]), mix(base, "#070a1e", 0.7), 0.8) + line([[...top, top[0]], [out[4], top[4]], [out[6], top[6]]], mix(base, "#ffffff", 0.7), 0.85) + "<path fill=\"none\" stroke=\"#fffdf4\" stroke-width=\"" + (res * 0.7).toFixed(1) + "\" stroke-linecap=\"round\" d=\"M" + at(...top[4]) + "L" + at(...top[5]) + "L" + at(...top[6]) + "M" + at(...out[5]) + "L" + at(...top[5]) + "\"/>";
+    // every facet's edge is one flick, a little past the corner
+    const round = (l) => many(8, (i) => { const [p, q, o] = [l[i], l[(i + 1) % 8], r.range(0.02, 0.16)]; return i % 2 ? [q, [p[0] + (p[0] - q[0]) * o, p[1] + (p[1] - q[1]) * o]] : [p, [q[0] + (q[0] - p[0]) * o, q[1] + (q[1] - p[1]) * o]]; });
+    const [deep, pale] = [mix(base, "#070a1e", 0.72), mix(base, "#ffffff", 0.62)];
+    return [
+      ...round(out).map((l) => drag(l, "#080b24", 0.95)), ...[1, 2, 3, 7, 0].map((i) => drag([out[i], top[i]], deep, 0.8)),
+      ...round(top).map((l) => drag(l, pale, 0.75)), ...[4, 6].map((i) => drag([top[i], out[i]], pale, 0.8)),
+      drag([top[4], top[5], top[6]], "#fffdf4", 1.25), drag([top[5], out[5]], "#fffdf4", 1),
+    ].join("");
   }).join("");
   const dab = (x, y, a, b, fill) => { const n = 9; return poly(many(n, (i) => { const t = (i / n) * TAU; const k = r.range(0.9, 1.08); return [x + Math.cos(t) * a * k, y + Math.sin(t) * b * k]; }), fill); };
-  const pearls = jewels.pearls.map(([x, y0, z, R]) => { const y = y0 + 0.17 * z; return dab(x, y, R * 1.06, R * 1.08, "#141a3e") + dab(x - 0.3, y - 0.4, R * 0.86, R * 0.86, r.pick(["#a9a6c4", "#b3a8bb", "#9fa9c6"])) + dab(x - R * 0.16, y - R * 0.2, R * 0.62, R * 0.58, r.pick(["#e6dfd6", "#efe9da", "#e3d3d3"])) + dab(x - R * 0.28, y - R * 0.34, R * 0.24, R * 0.2, "#fffdf4") + dab(x + R * 0.3, y + R * 0.5, R * 0.34, R * 0.13, "#d9b566"); }).join("");
-  const ink = many(4, (i) => { const n = 9; let d = ""; for (let k = 0; k < n - (i === 3 ? 4 : 0); k++) { const x = 264 + k * 4.2 + r.range(-0.6, 0.6); d += (k ? "L" : "M") + at(x - i * 1.8, 353 + i * 5 + (x - 264) * 0.3 + (k % 2 ? -1.5 : 1.2) * r.range(0.5, 1.2)); } return d; }).join("");
-  const extra = cut + pearls + "<path fill=\"none\" stroke=\"#1a2148\" stroke-width=\"" + (res * 0.6).toFixed(1) + "\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"" + ink + "\"/>";
+  // a pearl: its shadow side, a turn of light laid round the shoulder, one loaded touch, and gold thrown up from below
+  const pearls = jewels.pearls.map(([x, y0, z, R]) => {
+    const y = y0 + 0.17 * z;
+    const turn = (k, a, b) => many(5, (i) => { const t = a + ((b - a) * i) / 4; return [x + Math.cos(t) * R * k, y + Math.sin(t) * R * k]; });
+    const v = r.gauss() * 0.3;
+    return dab(x, y, R * 1.06, R * 1.08, "#141a3e") + dab(x - 0.3, y - 0.4, R * 0.86, R * 0.86, r.pick(["#a9a6c4", "#b3a8bb", "#9fa9c6"])) + brushed(
+      drag(turn(0.36, 2.7 + v, 5.6 + v), r.pick(["#e6dfd6", "#efe9da", "#e3d3d3"]), R * 0.78) + drag(turn(0.62, 1.7 + v, 0.2 + v), r.pick(["#d9b566", "#c9a27a", "#8088b4"]), R * 0.26)
+      + drag([[x - R * 0.48, y - R * 0.12], [x - R * 0.28, y - R * 0.42], [x + R * 0.06, y - R * 0.48]], "#fffdf4", R * 0.42));
+  }).join("");
+  const ink = many(4, (i) => { let words = ""; for (let x = 264 - i * 1.8; x < (i === 3 ? 278 : 296 - i * 1.8); ) { const n = 3 + Math.floor(r() * 2); words += drag(many(n, (k) => { const u = x + k * 2.6; return [u, 353 + i * 5 + (u - 264) * 0.3 + (k % 2 ? -1.5 : 1.2) * r.range(0.5, 1.2)]; }), "#1a2148", 0.95); x += n * 2.6 + r.range(0.6, 2); } return words; }).join("");
+  const extra = brushed(cut) + pearls + brushed(ink);
   return { img: g.getImageData(0, 0, img.width, img.height), extra };
+}
+/** The banknote is laid in flat first: gaps between strokes on it must show paper, not ink. */
+function note({ width, height, data }) {
+  const own = data.slice();
+  for (let y = 0, p = 0; y < height; y++) for (let x = 0; x < width; x++, p += 4) if (x < 570 || y < 700 || y > 860 || x + y < 1370 || data[p] + data[p + 1] + data[p + 2] < 540) own[p + 3] = 0;
+  return "<path fill=\"#d8d2d6\" d=\"" + silhouette(new ImageData(own, width, height), 0.8).map((l) => "M" + l.map((p) => p.join(" ")).join("L") + "z").join("") + "\"/>";
 }
 function heap() {
   const q = rng(23);
@@ -571,11 +754,11 @@ function sovereign() {
 }
 
 export default {
-  "scale-stand": () => finish(700, 930, burnish(stand(), 700, 930, { res: 1.5 })),
-  "scale-beam": () => finish(1000, 240, burnish(beam(), 1000, 240, { res: 1.9 })),
+  "scale-stand": () => finish(700, 930, burnish(stand(), 700, 930, { res: 1.5 }), { k: 1.12 }),
+  "scale-beam": () => finish(1000, 240, burnish(beam(), 1000, 240, { res: 1.9 }), { extra: beading(1.9), k: 1.27, fine: 1.12, detail: (x, y) => (Math.hypot(x - 950, y - 228) < 165 ? 0.62 : 1.15) }),
   "pan-many": () => {
     const j = jewellery(2.3, burnish(pan(heap()), 360, 556, { res: 2.3, lift: 0.05, bounce: 0.8 }));
-    return finish(360, 556, j.img, { extra: j.extra, detail: (x, y) => (y > 850 && y < 990 ? 0.55 : 1.4) });
+    return finish(360, 556, j.img, { extra: j.extra, bed: note(j.img), k: 1.28, detail: (x, y) => (x > 575 && y > 700 && y < 850 ? 0.85 : y > 850 && y < 990 ? 0.75 : 1) });
   },
-  "pan-one": () => finish(360, 556, burnish(pan(sovereign()), 360, 556, { res: 2.1, lift: 0.06 }), { fine: 1.3 }),
+  "pan-one": () => finish(360, 556, burnish(pan(sovereign()), 360, 556, { res: 2.1, lift: 0.06 }), { k: 1.2, detail: (x, y) => (Math.hypot(x - 378, y - 590) < 145 ? 0.55 : 0.85), flow: (x, y) => { const q = Math.hypot(x - 378, y - 590); return q > 140 && q < 232 ? Math.atan2(y - 590, x - 378) + Math.PI / 2 : null; } }),
 };

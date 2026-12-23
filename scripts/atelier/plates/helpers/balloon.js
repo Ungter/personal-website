@@ -2,8 +2,9 @@
 import { blend, P } from "../../palette.js";
 import { noise2, rng } from "../../painter.js";
 import { ball, group, lathe, material, place, ring, rod, sketch, surface, THREE, tube, V } from "../../studio.js";
-import { blade, flat, flesh } from "./botany.js";
+import { blade, flat, flesh, on as spot } from "./botany.js";
 import { clamp, lin, smooth } from "./pigment.js";
+import { pulls } from "./pulls.js";
 
 const TAU = Math.PI * 2;
 const GORES = 16;
@@ -204,10 +205,90 @@ function medallion(g, x, y, s, i, r) {
   }
 }
 
+const span = Math.PI * 1.08;
+/**
+ * The silk by hand: long pulls down every gore, then each thing embroidered on
+ * it in the strokes it was sewn with. Lines are given on the flat cloth of
+ * `silk()` and land on the envelope, so their colour and light are the study's.
+ */
+export function embroider(b, f) {
+  const { r } = b;
+  const [cw, ch] = [1920, 1500];
+  const gore = cw / 8;
+  const land = ([x, y]) => spot(f, y / ch, ((x / cw - 0.5) * Math.PI) / span + 0.5);
+  const sew = (pts, width, how = {}) => {
+    const k = pts.length >> 1;
+    const [m, n] = [pts[Math.max(0, k - 1)], pts[Math.min(pts.length - 1, k + 1)]];
+    const l = Math.hypot(n[0] - m[0], n[1] - m[1]) || 1;
+    const [ox, oy] = [(-(n[1] - m[1]) / l) * width * 0.5, ((n[0] - m[0]) / l) * width * 0.5];
+    const [p, q] = [land([pts[k][0] + ox, pts[k][1] + oy]), land([pts[k][0] - ox, pts[k][1] - oy])];
+    const wide = Math.hypot(p[0] - q[0], p[1] - q[1]);
+    if (wide > 0.8) b.stroke(f, pts.map(land), wide, { turn: 400, jitter: 9, least: 1.2, ...how });
+  };
+  const line = (x0, y0, x1, y1, n = 5) => Array.from({ length: n + 1 }, (_, i) => [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n]);
+  const arc = (x, y, rx, ry, a0, a1, n = 8) => Array.from({ length: n + 1 }, (_, i) => { const a = a0 + ((a1 - a0) * i) / n; return [x + Math.cos(a) * rx, y + Math.sin(a) * ry]; });
+
+  b.coat(f, { w: 20, len: [5, 10], gap: 0.66, tol: 30, turn: 120, streaks: 1, jitter: 9 });
+  b.coat(f, { w: 9, len: [5, 12], gap: 0.95, tol: 78, turn: 115, streaks: 0.4, jitter: 11 });
+  b.mend(f, [11, 6]);
+  // seams, and the thread down either side of them
+  for (let i = 0; i <= 8; i++)
+    for (const [y0, y1] of [[0.09, 0.39], [0.62, 0.93]])
+      for (let k = 0; k < 2; k++) {
+        const [a, z] = [y0 + ((y1 - y0) * k) / 2, y0 + ((y1 - y0) * (k + 1.25)) / 2].map((v) => Math.min(y1, v) * ch);
+        sew(line(i * gore, a, i * gore, z), 26, { tint: "#141d58", mix: 0.55 });
+        for (const o of [-16, 16]) if (r() < 0.7) sew(line(i * gore + o, a + r() * 60, i * gore + o, z - r() * 90), 9, { gain: 14, least: 5 });
+      }
+  // sprigs: a pull for every petal
+  for (let i = 0; i < 8; i++)
+    for (const [u, s] of [[0.15, 0.5], [0.22, 0.74], [0.3, 0.95], [0.73, 0.9], [0.81, 0.8], [0.88, 0.7]]) {
+      const [x, y, k] = [(i + 0.5) * gore, u * ch, 58 * s];
+      for (let j = 0; j < 8; j++) {
+        const [a, reach] = [(j / 8) * TAU - Math.PI / 2, k * (j % 2 ? 0.88 : 1.04)];
+        sew(line(x + Math.cos(a) * k * 0.1, y + Math.sin(a) * k * 0.1, x + Math.cos(a) * reach, y + Math.sin(a) * reach, 3), k * (j % 2 ? 0.34 : 0.48), { tint: i % 2 ? (j % 2 ? "#2c44b8" : "#141d58") : j % 2 ? "#e2c27a" : "#e9e2d2", mix: 0.62 });
+      }
+      sew(line(x - k * 0.14, y, x + k * 0.14, y, 1), k * 0.3, { tint: "#c8922e", mix: 0.5 });
+    }
+  // the belt
+  for (const [y, w] of [[0.41, 52], [0.45, 80], [0.5, 90], [0.55, 80], [0.585, 50]]) for (let x = -20; x < cw; x += r.range(150, 230)) sew(line(x, y * ch, x + r.range(200, 320), y * ch), w, { tint: r.pick(["#17216a", "#101850", "#1d2f92"]), mix: 0.5, streaks: 0.5 });
+  for (const [y, w, gain] of [[0.395, 18, 10], [0.6, 18, 6], [0.41, 5, 0], [0.587, 5, 0]]) for (let x = -20; x < cw; x += r.range(190, 280)) if (w > 9 || r() < 0.6) sew(line(x, y * ch, x + r.range(170, 270), y * ch), w, { gain, least: 4, tint: w > 9 ? "#c8922e" : "#8c9ae6", mix: 0.35 });
+  for (let i = 0; i < 8; i++) {
+    const [x, y, s] = [(i + 0.5) * gore, 0.497 * ch, 92];
+    const kind = ((i + 1) % 3 + 3) % 3;
+    for (let k = -2; k <= 2; k++) sew(line(x + k * s * 0.32, y - s * (0.92 - Math.abs(k) * 0.16), x + k * s * 0.32 + r.gauss() * 6, y + s * (0.92 - Math.abs(k) * 0.16)), s * 0.44, { streaks: 0.6 });
+    if (kind === 1) {
+      sew(arc(x - s * 0.02, y, s * 0.4, s * 0.42, 5.1, 1.1), s * 0.26, { tint: "#f0e6c8", mix: 0.4 });
+      for (let k = 0; k < 4; k++) sew([[x + r.range(0, 0.6) * s, y + r.range(-0.7, 0.7) * s]].flatMap(([a, c]) => [[a, c], [a + 6, c + 9]]), 11, { tint: "#f0e6c8", mix: 0.7 });
+    } else {
+      for (let k = 0; k < 16; k++) {
+        const [a, l] = [(k / 16) * TAU, s * (k % 2 ? 0.52 : 0.8)];
+        sew(line(x + Math.cos(a) * s * 0.18, y + Math.sin(a) * s * 0.18, x + Math.cos(a) * l, y + Math.sin(a) * l * 1.1, 2), s * 0.13, { tint: kind ? (k % 2 ? "#f6f0e0" : "#2338a8") : k % 2 ? "#a8702c" : "#2c44b8", mix: 0.5, least: 2 });
+      }
+      sew(line(x - 10, y - 6, x + 12, y + 6, 1), s * 0.46, { tint: "#e2c27a", mix: 0.5 });
+    }
+    // the frame in four pulls, dark under gold
+    const turn = r.range(0, TAU);
+    for (let k = 0; k < 3; k++) sew(arc(x, y, s * 1.1, s * 1.3, turn + k * 2.1, turn + k * 2.1 + 2.3), s * 0.13, { tint: "#4a2f22", mix: 0.5, least: 4 });
+    for (let k = 0; k < 4; k++) sew(arc(x, y, s * 0.95, s * 1.12, turn + k * 1.57, turn + k * 1.57 + r.range(1.75, 2.2)), s * r.range(0.16, 0.26), { tint: k % 2 ? "#d9ab55" : "#e8c98a", mix: 0.4, streaks: 0.6, least: 3 });
+    for (const [sx, sy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) sew(arc((i + 1) * gore + sx * 22, y + sy * 36, 15, 28, sx > 0 ? 3.1 : 0, sx > 0 ? 3.1 + sy * 4.4 : -sy * 4.4), 10, { tint: sy > 0 ? "#e2c27a" : "#8c9ae6", mix: 0.5, least: 3 });
+  }
+  // the valance: every fold hangs from one tassel to the next
+  for (const [o, drop, edge] of [[0, 118, "#e2c27a"], [0.5, 84, "#c8922e"]])
+    for (let i = -1; i < 8; i++) {
+      const [a, y] = [(i + o) * gore, 0.6 * ch];
+      const hang = (d) => Array.from({ length: 9 }, (_, k) => { const t = 0.03 + (0.94 * k) / 8; return [a + gore * t, y + 4 * d * t * (1 - t) + 4]; });
+      for (const k of [0.3, 0.62, 0.94]) sew(r() < 0.5 ? hang(drop * k) : hang(drop * k).reverse(), drop * 0.38, { streaks: 0.4, jitter: 13, turn: 170 });
+      sew(r() < 0.6 ? hang(drop) : hang(drop).reverse(), r.range(10, 17), { tint: edge, mix: 0.6, least: 4 });
+      for (let k = 1; k < 7; k++) { const t = (k + r.range(-0.3, 0.3)) / 7; const v = y + 4 * drop * t * (1 - t); sew(line(a + gore * t, v, a + gore * t + r.gauss() * 6, v + r.range(20, 34), 2), 9, { tint: edge, mix: 0.4, least: 2 }); }
+      sew(line(a, y + 4, a + r.gauss() * 4, y + 70, 3), 26, { tint: "#c8922e", mix: 0.4 });
+    }
+  // gathers at the mouth
+  for (let x = 0; x < cw; x += r.range(22, 46)) sew(line(x, 0.94 * ch, x + r.gauss() * 8, ch * r.range(0.98, 1), 3), r.range(16, 34), { jitter: 16 });
+}
+
 function envelope() {
   const cloth = silk();
   const n = noise2(71);
-  const span = Math.PI * 1.08;
   const angle = (v) => (v - 0.5) * span;
   const o = surface((u, v) => {
     const a = angle(v);
@@ -231,6 +312,7 @@ function envelope() {
     const fill = 1 + 0.75 * smooth(0.55, 0.8, u);
     return lin(c.map((q) => fill * q * (0.86 + 0.34 * n(a * 60, u * 90) * 0.5)));
   });
+  o.userData.pen = { kind: "silk", nu: 380, nv: 560 };
   return o;
 }
 
@@ -327,18 +409,44 @@ export function air() {
   };
   const model = group(pivot);
   model.updateMatrixWorld(true);
-  // cordage is finer than a brush: a dark line with a lit strand over it
+  // cordage: a slack dark pull for every rope, and light caught here and there along it
   const cords = (res) => {
-    const shade = [];
-    const light = [];
+    const r = rng(19);
+    const work = pulls();
+    const beads = [];
     for (const rope of ropes) {
-      const width = rope.at(-1);
+      const width = rope.at(-1) * res;
       const pts = rope.slice(0, -1).map((p) => V(...p).applyMatrix4(tilt.children[0].matrixWorld)).map((p) => [p.x * res, -p.y * res]);
-      const d = (o) => `M${pts.map(([x, y]) => `${Math.round((x + o) * 2) / 2} ${Math.round((y + o) * 2) / 2}`).join("L")}`;
-      shade.push(`<path stroke="#1b1c4c" stroke-width="${(width * res * 0.8).toFixed(1)}" d="${d(0.8)}"/>`);
-      light.push(`<path stroke="${width > 1 ? "#d8c39a" : "#8f86a4"}" stroke-width="${(width * res * 0.42).toFixed(1)}" stroke-dasharray="7 1.5" d="${d(-0.2)}"/>`);
+      const at = (t) => { const k = Math.min(pts.length - 2, Math.floor(t * (pts.length - 1))); const s = t * (pts.length - 1) - k; return [0, 1].map((c) => pts[k][c] + (pts[k + 1][c] - pts[k][c]) * s); };
+      const run = (a, z, o) => Array.from({ length: 6 }, (_, i) => at(a + ((z - a) * i) / 5).map((v) => v + o));
+      const way = r() < 0.5 && pts.length > 2 ? (t) => 1 - t : (t) => t;
+      for (const [a, z] of [[0, 0.62], [0.42, 1]]) work.lay(run(way(a), way(z), 0.6), "#1b1c4c", width * r.range(1.1, 1.5));
+      for (let t = r.range(0, 0.1); t < 0.92; ) {
+        const z = Math.min(1, t + r.range(0.2, 0.45));
+        work.lay(run(way(t), way(z), -0.3), width > 1.5 ? r.pick(["#d8c39a", "#e6d6b4", "#b99a68"]) : r.pick(["#8f86a4", "#a9a2c0"]), width * r.range(0.6, 0.95));
+        t = z + r.range(-0.03, 0.1);
+      }
+      if (pts.length === 2) beads.push(pts[0]);
     }
-    return `<g fill="none" stroke-linecap="round" stroke-linejoin="round">${shade.join("")}${light.join("")}</g>`;
+    for (const [x, y] of beads) {
+      work.lay([[x + 0.8, y - 2], [x + 0.8, y + 4]], "#3a2438", 8);
+      work.lay([[x, y - 2.5], [x, y + 2.5]], "#c8922e", 7);
+      work.lay([[x - 1.5, y - 2], [x - 0.5, y]], "#f6e2ae", 3);
+    }
+    // below the ring: the car's own lines, the flagstaff and the grapnel rope
+    const spars = [
+      ...[-0.75, -0.3, 0.3, 0.75].map((a) => [[CX + Math.sin(a * 1.6) * 28, 454], [CX + Math.sin(a) * 33, 508], "#cdbb98", 2]),
+      [[231, 512], [246.5, 463], "#c8922e", 2.4], [[166, 512], [156, 530], [158, 552], [154, 562], "#9a8c78", 1.6], [[154, 560], [153, 571], "#c8922e", 2.6],
+      [[153, 571], [158, 572], [161, 566], "#c8922e", 2], [[153, 571], [148, 572], [145, 566], "#c8922e", 2],
+    ];
+    for (const spar of spars) {
+      const [tone, width] = spar.slice(-2);
+      const pts = spar.slice(0, -2).map((q) => q.map((v) => v * res));
+      const run = pts.length > 2 ? pts : [0, 0.5, 1].map((t) => [0, 1].map((c) => pts[0][c] + (pts[1][c] - pts[0][c]) * t));
+      work.lay(run.map(([x, y]) => [x + 0.8, y + 0.5]), "#3a2a4e", width * res * 1.3);
+      work.lay([...run].reverse(), tone, width * res * 0.9);
+    }
+    return work.svg();
   };
-  return { model, warm, cords, basket: car() };
+  return { model, silk: tilt.children[0].children[0], warm, cords, basket: car() };
 }

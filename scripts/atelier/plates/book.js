@@ -1,6 +1,7 @@
 import { ACCENT, blend, P, plate, ramp } from "../palette.js";
 import { noise2, paint, rng } from "../painter.js";
 import { acanthus, ball, expose, field, grade, group, material, plate3, rod, sketch, surface, tube, volute } from "../studio.js";
+import { easel, pulls, silhouette } from "./helpers/pulls.js";
 import { dry, glaze, pack, resize, rivets, rough, run } from "./smith.js";
 
 const TAU = Math.PI * 2;
@@ -28,26 +29,65 @@ const outline = (side) => {
 };
 
 // ── the pen: fine lines are written straight to vector, over the paint ─────
+/** A long line as the hand draws it: in pulls that overlap, never in one. */
+function hold(pts, most) {
+  const at = [0];
+  for (let i = 1; i < pts.length; i++) at.push(at[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const long = at[at.length - 1];
+  if (long < most) return [pts];
+  // seeded by the place, so a line breaks at the same points in both books
+  const r = rng(Math.round(pts[0][0] * 97 + pts[0][1] * 31));
+  const on = (l) => {
+    let i = 0;
+    while (i < pts.length - 2 && at[i + 1] < l) i++;
+    const t = (l - at[i]) / (at[i + 1] - at[i] || 1);
+    return [0, 1].map((c) => mix(pts[i][c], pts[i + 1][c], t));
+  };
+  const out = [];
+  for (let from = 0; from < long - most * 0.15; ) {
+    const to = Math.min(long, from + most * r.range(0.65, 1.15));
+    const n = Math.max(2, Math.round((to - from) / 16));
+    out.push(run(n + 1, (_i, t) => on(mix(from, to, t))));
+    from = to - (to - from) * r.range(0.3, 0.45);
+  }
+  return out;
+}
+/** The brush rounds a corner, so where one is meant the hand lifts and starts again. */
+function corners(pts) {
+  const out = [[pts[0]]];
+  for (let i = 1; i < pts.length; i++) {
+    out[out.length - 1].push(pts[i]);
+    if (i === pts.length - 1) break;
+    const [a, b] = [pts[i - 1], pts[i + 1]];
+    const turn = Math.atan2(b[1] - pts[i][1], b[0] - pts[i][0]) - Math.atan2(pts[i][1] - a[1], pts[i][0] - a[0]);
+    if (Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn))) > 0.5) out.push([pts[i]]);
+  }
+  return out;
+}
 function pen() {
   const by = new Map();
   const api = {
     /** pts in flat page units; bent onto the sheet unless `raw`. */
-    line(pts, w, tone, raw = false) {
+    line(pts, w, tone, raw = false, square = false) {
       const key = `${tone}|${w}`;
-      const p = pts.map(([x, y]) => (raw ? [x, y] : pt(x, y))).map(([x, y]) => [Math.round(x * 4), Math.round(y * 4)]);
-      let [px, py] = p[0];
-      let d = `M${px} ${py}`;
-      p.slice(1).forEach(([x, y], i) => {
-        if (x === px && y === py) return;
-        d += `${i ? (x - px < 0 ? "" : " ") : "l"}${x - px}${y - py < 0 ? "" : " "}${y - py}`;
-        [px, py] = [x, y];
-      });
-      by.set(key, (by.get(key) ?? "") + d);
+      for (const part of (square ? corners(pts) : [pts]).flatMap((l) => hold(l, square ? 150 : 90))) {
+        const p = part.map(([x, y]) => (raw ? [x, y] : pt(x, y))).map(([x, y]) => [Math.round(x * 4), Math.round(y * 4)]);
+        let [px, py] = p[0];
+        let d = `M${px} ${py}`;
+        p.slice(1).forEach(([x, y], i) => {
+          if (x === px && y === py) return;
+          d += `${i ? (x - px < 0 ? "" : " ") : "l"}${x - px}${y - py < 0 ? "" : " "}${y - py}`;
+          [px, py] = [x, y];
+        });
+        by.set(key, (by.get(key) ?? "") + d);
+      }
     },
-    svg: (res) => `<g transform="scale(${res / 4})" fill="none" stroke-linecap="round" stroke-linejoin="round">${[...by].map(([k, d]) => { const [c, w] = k.split("|"); return `<path stroke="${c}" stroke-width="${Number(w) * 4}" d="${d}"/>`; }).join("")}</g>`,
+    svg: (res) => `<g data-brush="1" transform="scale(${res / 4})" fill="none" stroke-linecap="round" stroke-linejoin="round">${[...by].map(([k, d]) => { const [c, w] = k.split("|"); return `<path stroke="${c}" stroke-width="${Number(w) * 4 * NIB}" d="${d}"/>`; }).join("")}</g>`,
   };
   return api;
 }
+/** A brushed line is at full width only where it is pressed, so the nib is this much wider than the line it leaves. */
+const NIB = 1.45;
 const curve = (p0, p1, p2, p3, n = 7) => run(n, (_i, t) => { const s = 1 - t; return [0, 1].map((k) => s ** 3 * p0[k] + 3 * s * s * t * p1[k] + 3 * s * t * t * p2[k] + t ** 3 * p3[k]); });
 
 /** A cursive nobody can read: joined strokes, thin up and heavy down. */
@@ -60,7 +100,7 @@ function script(p, r, x0, x1, y, size, tones) {
     const tone = r.pick(tones);
     for (let k = 0; k < letters && x < x1 - size; k++) {
       const f = r();
-      const [hair, fat] = [0.7, r.pick([1.4, 1.7, 1.7, 2])];
+      const [hair, fat] = [1.05, r.pick([1.4, 1.7, 1.7, 2])];
       if (f < 0.2) {
         const top = r.range(1.9, 2.5);
         p.line(curve(at(0, 0), at(0.35, 0.5), at(0.65, top), at(0.35, top), 6), hair, tone);
@@ -99,7 +139,7 @@ const flourish = (p, cx, y, s, tone) =>
 const frame = (p, x0, y0, x1, y1, tone) => {
   for (const [o, w] of [[0, 2.4], [5, 0.7], [8, 0.7], [-5, 0.7]]) {
     const [a, b, c, d] = [x0 + o, y0 + o, x1 - o, y1 - o];
-    p.line([...run(24, (_i, t) => [mix(a, c, t), b + 0.6 * tear(t * 14, o)]), ...run(8, (_i, t) => [c, mix(b, d, t)]), ...run(24, (_i, t) => [mix(c, a, t), d]), ...run(8, (_i, t) => [a, mix(d, b, t)])], w, tone);
+    p.line([...run(24, (_i, t) => [mix(a, c, t), b + 0.6 * tear(t * 14, o)]), ...run(8, (_i, t) => [c, mix(b, d, t)]), ...run(24, (_i, t) => [mix(c, a, t), d]), ...run(8, (_i, t) => [a, mix(d, b, t)])], w, tone, false, true);
   }
 };
 /** Blade between two points: outline plus the hatching an engraver would cut. */
@@ -110,8 +150,10 @@ const blade = (a, b, w, bend = 0) => {
   const at = (t, s) => { const c = bend * l * Math.sin(t * Math.PI) ; const e = w * 0.5 * Math.sin(Math.PI * t ** 0.8) * (1 + 0.08 * Math.sin(t * 23 + s)); return [a[0] + dx * t + nx * (c + e * s), a[1] + dy * t + ny * (c + e * s)]; };
   return { at, edge: [...run(16, (_i, t) => at(t, 1)), ...run(16, (_i, t) => at(1 - t, -1))] };
 };
+/** Both edges of a blade, each pulled from the root to the tip. */
+const outlined = (p, B, w, tone) => [B.edge.slice(0, 16), [...B.edge.slice(16).reverse()]].forEach((side) => p.line(side.filter((_, i) => i % 3 === 0), w, tone));
 const cutBlade = (p, B, tone, n = 13, sides = [-1, 1]) => {
-  p.line([...B.edge, B.edge[0]], 1.3, tone);
+  outlined(p, B, 1.3, tone);
   p.line(run(10, (_i, t) => B.at(t, 0)), 1, tone);
   for (const s of sides) for (let i = 1; i < n; i++) { const t = i / n; p.line([B.at(t, 0), B.at(Math.min(1, t + 0.05), s * 0.5), B.at(Math.min(1, t + 0.09), s * (i % 2 ? 0.94 : 0.7))], 0.6, tone); }
   for (let i = 0; i < n * 1.5; i++) { const t = 0.12 + (i / (n * 1.5)) * 0.8; p.line([B.at(t, -0.95), B.at(t + 0.02, -0.55)], 0.6, tone); }
@@ -136,8 +178,8 @@ function leftInk(p) {
   for (const s of [S.stem, S.side, S.side2]) for (const o of [-2.4, 2.4]) p.line(s.map(([x, y]) => [x + o * 0.9, y]), 1.2, ink);
   S.stem.forEach(([x, y], i) => i % 2 && p.line([[x - 2, y], [x + 1.5, y + 2]], 0.6, ink));
   S.leaves.forEach((b) => cutBlade(p, b, ink, 16));
-  S.main.forEach((b, i) => { p.line([...b.edge, b.edge[0]], 0.9, "#3a3a7c"); p.line(run(8, (_j, t) => b.at(t * 0.8, 0)), 0.7, "#3a3a7c"); for (const s of [-0.5, 0.5]) p.line(run(6, (_j, t) => b.at(0.1 + t * (i > 12 ? 0.4 : 0.55), s)), 0.5, "#4b4b90"); });
-  S.small.forEach((b) => { p.line([...b.edge, b.edge[0]], 0.8, "#3a3a7c"); p.line([b.at(0, 0), b.at(0.6, 0)], 0.5, "#4b4b90"); });
+  S.main.forEach((b, i) => { outlined(p, b, 1, "#3a3a7c"); p.line(run(8, (_j, t) => b.at(t * 0.8, 0)), 0.7, "#3a3a7c"); for (const s of [-0.5, 0.5]) p.line(run(6, (_j, t) => b.at(0.1 + t * (i > 12 ? 0.4 : 0.55), s)), 0.5, "#4b4b90"); });
+  S.small.forEach((b) => { outlined(p, b, 0.9, "#3a3a7c"); p.line([b.at(0, 0), b.at(0.6, 0)], 0.5, "#4b4b90"); });
   S.bud.forEach((b) => cutBlade(p, b, ink, 7, [1]));
   for (const [cx, cy, R, n] of [[386, 246, 15, 70], [480, 258, 7, 26]]) for (let i = 0; i < n; i++) { const [a, d] = [i * 2.4, R * Math.sqrt(i / n)]; p.line([[cx + Math.cos(a) * d, cy + Math.sin(a) * d * 0.86], [cx + Math.cos(a) * d + 0.8, cy + Math.sin(a) * d * 0.86 + 0.9]], 1.3, ink); }
   // roots, details a, b and a scale
@@ -155,17 +197,32 @@ function leftInk(p) {
   flourish(p, 392, 746, 0.6, ink);
   script(p, r, 140, 178, 186, 6, ["#5a608c"]);
 }
-const fillBlade = (g, b, tone, a) => { g.globalAlpha = a; g.fillStyle = tone; g.beginPath(); b.edge.forEach((q, i) => g[i ? "lineTo" : "moveTo"](...pt(...q))); g.fill(); };
-function leftWash(g) {
+/** Water colour on the plate, one loaded pull to a petal and a few to each half of a leaf. */
+function leftWash(work, res) {
   const r = rng(6);
-  S.leaves.forEach((b, i) => { fillBlade(g, b, i % 2 ? "#6f9aa8" : "#7c8fc4", 0.62); dry(g, r, run(6, (_j, t) => pt(...b.at(t, -0.5))), 14, 26, [P.navy, P.teal, P.slate], { alpha: [0.1, 0.4] }); });
-  S.main.forEach((b, i) => fillBlade(g, b, i % 3 ? "#8f8fd6" : "#a99ad2", 0.6));
-  S.small.forEach((b) => fillBlade(g, b, "#a3a2dc", 0.6));
-  S.bud.forEach((b) => fillBlade(g, b, "#8a86c8", 0.6));
-  g.globalAlpha = 0.8;
-  g.fillStyle = "#c8963c";
-  for (const [x, y, R] of [[386, 246, 15], [480, 258, 7]]) { g.beginPath(); g.ellipse(...pt(x, y), R, R * 0.86, 0, 0, 7); g.fill(); }
-  g.globalAlpha = 1;
+  const lay = (pts, tone, w) => work.lay(pts.map((q) => pt(...q).map((v) => v * res)), tone, w * res);
+  const pull = (b, t0, t1, s, tone, w) => lay(run(4, (_i, t) => b.at(mix(t0, t1, t), s)), tone, w);
+  S.leaves.forEach((b, i) => {
+    const wide = Math.hypot(b.at(0.45, 1)[0] - b.at(0.45, -1)[0], b.at(0.45, 1)[1] - b.at(0.45, -1)[1]);
+    const [body, light, dark] = i % 2 ? [["#83a3a9", "#7497a0", "#93b0ae"], "#bccdc8", ["#456b7a", "#3a586e"]] : [["#8494b4", "#7486ac", "#94a3bc"], "#bfc9da", ["#4f6092", "#434f80"]];
+    for (const s of [-1, 1]) {
+      pull(b, 0.05, 0.93, s * 0.46, r.pick(body), wide * 0.42);
+      pull(b, 0.2, 0.86, s * 0.62, r.pick(body), wide * 0.26);
+      pull(b, 0.12, r.range(0.6, 0.85), s * 0.24, s < 0 ? r.pick(dark) : r.pick(body), wide * 0.16);
+      pull(b, r.range(0.25, 0.4), r.range(0.7, 0.9), s * r.range(0.6, 0.8), s > 0 ? light : r.pick(dark), wide * 0.08);
+    }
+  });
+  const bloom = (list, [body, dark, light], w) => list.forEach((b) => {
+    pull(b, 0.06, 1, 0, r.pick(body), w);
+    pull(b, 0.1, r.range(0.5, 0.75), r.range(-0.4, 0.4), r.pick(dark), w * 0.34);
+    if (r() < 0.7) pull(b, r.range(0.4, 0.5), 0.96, r.range(-0.5, 0.5), light, w * 0.16);
+  });
+  const violet = [["#7168b6", "#7f75c2", "#665ca9", "#8d82c8"], ["#453b8a", "#504697", "#3b3279"], "#b9b0de"];
+  bloom(S.main.slice(0, 13), violet, 21);
+  bloom(S.main.slice(13), violet, 16);
+  bloom(S.small, violet, 11);
+  bloom(S.bud, violet, 17);
+  for (const [x, y, R, n] of [[386, 246, 15, 11], [480, 258, 7, 6]]) for (let i = 0; i < n; i++) { const [a, d] = [i * 2.4, R * 0.8 * Math.sqrt(i / n)]; const [u, v] = [x + Math.cos(a) * d, y + Math.sin(a) * d * 0.86]; lay([[u - R * 0.2, v - R * 0.12], [u + R * 0.24, v + R * 0.16]], r.pick(["#c8963c", "#b27f2e", "#e0b65a", "#8f6127"]), R * r.range(0.35, 0.6)); }
 }
 
 // ── right page: a night city, and what is left of it ──────────────────────
@@ -196,7 +253,10 @@ const shapeOf = ({ x, w, h, base, kind }) => {
 };
 const trace = (g, pts) => { g.beginPath(); pts.forEach((q, i) => g[i ? "lineTo" : "moveTo"](...pt(...q))); };
 
+/** Lit windows of the city, for the brush to find again. */
+let panes = [];
 function cityWash(g) {
+  panes = [];
   const r = rng(19);
   const sky = noise2(8);
   // sky: night deepening away from the moon, in swirls
@@ -216,7 +276,7 @@ function cityWash(g) {
   g.globalAlpha = 1;
   // river with the moon let down into it
   for (let y = 384; y < CY1; y += 2) for (let x = CX0; x < CX1; x += 4) { const m = Math.exp(-(((x - MX + 16 * sky(x / 9, y / 2)) / 24) ** 2)); const c = blend(y % 4 ? "#1c2866" : "#31418e", "#ecd593", m * 0.9); g.fillStyle = `rgb(${c.map(Math.round).join(" ")})`; g.fillRect(...pt(x, y), 4.6, 2.8); }
-  for (const { row, tone } of CITY) for (const b of row) { g.fillStyle = tone; trace(g, shapeOf(b)); g.fill(); if (r() < 0.8) for (let k = 0; k < 7; k++) { const [x, y] = [b.x + r.range(-0.36, 0.3) * b.w, b.base - r.range(4, b.h * 0.9)]; g.fillStyle = r.pick(["#f0c45c", "#e3a53e", "#f8e2a0"]); g.fillRect(...pt(x, y), 2.4, 3.6); } }
+  for (const { row, tone } of CITY) for (const b of row) { g.fillStyle = tone; trace(g, shapeOf(b)); g.fill(); if (r() < 0.8) for (let k = 0; k < 7; k++) { const [x, y] = [b.x + r.range(-0.36, 0.3) * b.w, b.base - r.range(4, b.h * 0.9)]; g.fillStyle = r.pick(["#f0c45c", "#e3a53e", "#f8e2a0"]); g.fillRect(...pt(x, y), 2.4, 3.6); panes.push([x, y]); } }
 }
 function cityInk(p) {
   const r = rng(5);
@@ -247,7 +307,7 @@ function cityInk(p) {
   for (const [x, y, l] of [[862, 222, 84], [980, 206, 66], [1178, 224, 70]]) for (let k = 0; k < 7; k++) p.line(run(12, (_i, t) => [x + (t - 0.5) * l * (1 - k * 0.09) + k * 3, y + k * 3.4 - 6 * Math.abs(Math.sin(t * 9 + k)) * (k ? 0.3 : 1)]), k ? 0.7 : 1.1, k % 3 ? ink : cream);
   CITY.forEach(({ row }, depth) => row.forEach((b) => {
     const s = shapeOf(b);
-    p.line(s, [0.7, 1, 1.4][depth], ink);
+    p.line(s, [0.7, 1, 1.4][depth], ink, false, true);
     const n = Math.round(b.h / 3.4);
     for (let i = 0; i < n; i++) p.line([[b.x + b.w * r.range(0.02, 0.2), b.base - i * 3.4 - 2], [b.x + b.w * 0.48, b.base - i * 3.4 - 2]], 0.6, depth === 2 ? "#5d6cc0" : ink);
     const lo = b.base - b.h * r.range(0.3, 0.7);
@@ -285,11 +345,13 @@ function leaves(p) {
 }
 /** What the eraser could not lift: broken scraps of the old lines, written faintly over the paint. */
 function ghosts(p) {
-  const scrap = { line(pts, w, _tone, raw) { const [x, y] = pts[0]; const hold = tear.fbm(x / 64 + 3, y / 36, 3) + 0.1 * tear(x / 5, y / 5); if (hold > 0.02) p.line(pts, Math.max(0.6, w * 0.75), hold > 0.3 ? "#8f8fae" : hold > 0.16 ? "#a9a8c0" : "#c0bccc", raw); } };
+  const scrap = { line(pts, w, _tone, raw, square) { const [x, y] = pts[0]; const hold = tear.fbm(x / 64 + 3, y / 36, 3) + 0.1 * tear(x / 5, y / 5); if (hold > 0.02) p.line(pts, Math.max(0.6, w * 0.75), hold > 0.3 ? "#8f8fae" : hold > 0.16 ? "#a9a8c0" : "#c0bccc", raw, square); } };
   cityInk(scrap);
   rightType(scrap);
 }
 
+/** Where the rubber went, for the brush to follow. */
+let scraped = [];
 /** A page rubbed raw: ghosts of the picture and type under scraping and stains. */
 function wiped(g) {
   const r = rng(55);
@@ -301,26 +363,24 @@ function wiped(g) {
   g.globalAlpha = 0.24;
   g.drawImage(c, 0, 0);
   // stubs of lines the rubber missed
-  const kept = { line: (pts, w, _t) => { const [x, y] = pts[0]; const hold = tear.fbm(x / 70, y / 40, 3); if (hold < -0.05) return; g.globalAlpha = Math.min(0.6, 0.16 + hold * 0.9); g.strokeStyle = "#5c6390"; g.lineWidth = w; trace(g, pts); g.stroke(); } };
+  const kept = { line: (pts, w, _t) => { const [x, y] = pts[0]; const hold = tear.fbm(x / 70, y / 40, 3); if (hold < -0.05) return; g.globalAlpha = Math.min(0.24, 0.06 + hold * 0.4); g.strokeStyle = "#5c6390"; g.lineWidth = w; trace(g, pts); g.stroke(); } };
   cityInk(kept);
   rightType(kept);
   g.restore();
+  scraped = [];
   // the scraping itself: bright raw fibre one way, grey crumbs in its lee
   for (let i = 0; i < 19; i++) {
     const [x, y] = [r.range(800, 1240), r.range(190, 720)];
     const a = -0.5 + r.gauss() * 0.35;
     const l = r.range(50, 130);
     const path = run(6, (_j, t) => pt(x + (t - 0.5) * l * Math.cos(a), y + (t - 0.5) * l * Math.sin(a) + 9 * Math.sin(t * 3.1)));
+    scraped.push(path);
     dry(g, r, path, 30, 34, ["#fffdf6", "#faf4e6", "#f1e9da"], { alpha: [0.16, 0.62], w: [0.6, 3.4], len: [0.3, 0.9] });
     dry(g, r, path.map(([u, v]) => [u + 3, v + 13]), 10, 10, ["#a9a3b8", "#b8a78e", "#8f93b8"], { alpha: [0.1, 0.4], w: [0.5, 1.4], len: [0.1, 0.5] });
   }
 }
 function age(g) {
   const r = rng(88);
-  const ringStain = (x, y, R, tone) => { for (let k = 0; k < 46; k++) { g.globalAlpha = r.range(0.04, 0.16); g.strokeStyle = tone; g.lineWidth = r.range(1, 6); const a = r() * TAU; g.beginPath(); g.ellipse(...pt(x, y), R + r.gauss() * 3, R * 0.86 + r.gauss() * 3, 0.2, a, a + r.range(0.6, 2.4)); g.stroke(); } g.globalAlpha = 0.07; g.fillStyle = tone; g.beginPath(); g.ellipse(...pt(x, y), R, R * 0.86, 0.2, 0, 7); g.fill(); };
-  ringStain(1204, 640, 62, "#a9742e");
-  ringStain(196, 640, 50, "#8d7a9e");
-  ringStain(1130, 690, 26, "#a9742e");
   for (let i = 0; i < 170; i++) { g.globalAlpha = r.range(0.06, 0.4); g.fillStyle = r.pick(["#b0803c", "#8c6a5a", "#7f83ac"]); const x = r.range(90, 1310); g.beginPath(); g.arc(...pt(x, r.range(140, 750)), r() ** 3 * 4 + 0.6, 0, 7); g.fill(); }
   for (const side of [-1, 1]) { const f = sheet(side); for (const [a, b, wide] of [[[0, 0], [1, 0], 18], [[1, 0], [1, 1], 24], [[1, 1], [0, 1], 20]]) dry(g, r, run(24, (_i, t) => f(mix(a[0], b[0], t), mix(a[1], b[1], t)).slice(0, 2)), wide, 240, ["#a87f45", "#c39c62", "#8c7f9c", "#7a5a34"], { alpha: [0.05, 0.3], w: [1, 5], len: [0.02, 0.12] }); }
   g.globalAlpha = 1;
@@ -382,7 +442,6 @@ function pages(inked) {
   let img = glaze(copy(study(wide)), wide, (g) => {
     g.globalCompositeOperation = "multiply";
     age(g);
-    leftWash(g);
     // deckle lines in the block
     const r = rng(2);
     for (let i = 0; i < 34; i++) { const v = (i + r()) / 34; g.globalAlpha = r.range(0.12, 0.5); g.strokeStyle = r.pick(["#6f6a94", "#8d6e48", "#4c5488", "#a08a78"]); g.lineWidth = r.range(0.6, 1.8); g.beginPath(); for (let j = 0; j <= 90; j++) { const x = mix(84, 1316, j / 90); const e = Math.abs(x - 700) / 620; const y = mix(FOOT + 4 + lift(x), 808 + 10 * e, v) + tear(x / 60, i) * 1.8; g[j && r() > 0.05 ? "lineTo" : "moveTo"](x, y); } g.stroke(); }
@@ -417,7 +476,7 @@ function pages(inked) {
     const m = sketch(img.width, img.height, (g) => { g.scale(wide, wide); g.beginPath(); outline(1).forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.fill(); });
     for (let i = 3; i < img.data.length; i += 4) img.data[i] = Math.min(img.data[i], m.data[i]);
   }
-  img = rough(img, { seed: 17, k, wander: 0.9, local: 0.4, radius: 10, line: 1.6, ink: 0.8, tint: 0.12, blotch: 7 });
+  img = rough(img, { seed: 17, k, wander: 0.9, local: 0.4, radius: 10, line: 1.6, ink: 0.8, tint: 0.12, blotch: 3 });
   return { res, img: resize(img, Math.round(W * res), Math.round(H * res)) };
 }
 
@@ -428,43 +487,216 @@ const FORE = path([[100, 57], [88, 34], [56, 8], [20, 4]], [[20, 4], [10, 2], [3
 const HIND = path([[99, 60], [76, 58], [48, 62], [36, 78]], [[36, 78], [30, 90], [36, 104], [50, 110]], [[50, 110], [68, 116], [84, 106], [92, 90]], [[92, 90], [97, 80], [100, 70], [99, 62]]);
 const near = (poly, x, y) => { let d = 1e9; for (let i = 0; i < poly.length; i++) { const [a, b] = poly[i]; const e = Math.hypot(a - x, b - y); if (e < d) d = e; } return d; };
 
+// ── the paint ─────────────────────────────────────────────────────────────
+const ribbonAt = (y) => { const v = Math.max(0, Math.min(1, (y - 124) / 722)); return 706 + 46 * v ** 1.4 + 9 * Math.sin(v * 7.4); };
+/** Splits a study into the sheets, with the ribbon lifted off them, and all that lies round and under them. */
+function part(img, res, sides) {
+  const { width: w, height: h } = img;
+  const shape = (grow) => sketch(w, h, (g) => { g.scale(res, res); for (const side of sides) { g.beginPath(); outline(side).forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.fill(); g.lineWidth = Math.abs(grow) * 2; if (grow < 0) g.globalCompositeOperation = "destination-out"; if (grow) g.stroke(); g.globalCompositeOperation = "source-over"; } });
+  const [on, deep] = [shape(0), shape(-16)];
+  const [paper, rest] = [copy(img), copy(img)];
+  for (let y = 0; y < h; y++) {
+    const m = Math.round(ribbonAt(y / res) * res);
+    const [a, b] = [m - 23, m + 23];
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      paper.data[i + 3] = Math.min(img.data[i + 3], on.data[i + 3]);
+      if (deep.data[i + 3] > 128) rest.data[i + 3] = 0;
+      if (x > a && x < b) for (let c = 0; c < 3; c++) paper.data[i + c] = mix(img.data[(y * w + a) * 4 + c], img.data[(y * w + b) * 4 + c], (x - a) / (b - a));
+    }
+  }
+  return { paper, rest };
+}
+const shuffled = (r, l) => { for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; } return l; };
+/** Pulls of paint across the sheets, each riding the curl of its page. */
+function sweep(e, res, sides, { w, across, along, long, keep = () => true, lean = 0.035, ...how }) {
+  const { r } = e;
+  const starts = [];
+  for (const side of sides) for (let y = TOP + 3; y < FOOT; y += (w * across) / res) for (let x = 14 - along * r(); x < 622; x += along * r.range(0.7, 1.3)) starts.push([side, Math.max(8, x), y + r.gauss() * w * 0.4]);
+  for (const [side, x, y] of shuffled(r, starts)) {
+    if (!keep(SPINE + side * x, y)) continue;
+    const l = r.range(...long);
+    const way = r() < 0.3 ? -1 : 1;
+    const from = way > 0 ? x : Math.min(616, x + l);
+    const slope = r.gauss() * lean;
+    const bow = r.gauss() * w * 0.25;
+    const n = Math.max(3, Math.ceil(l / 26) + 1);
+    const pts = run(n, (_i, t) => { const q = from + way * l * t; return q < 6 || q > 640 ? null : pt(SPINE + side * q, y + slope * l * t + bow * Math.sin(Math.PI * t)).map((v) => v * res); });
+    const end = pts.indexOf(null);
+    e.stroke(end < 0 ? pts : pts.slice(0, end), w, how);
+  }
+}
+/** The well between the sheets: shade dragged out of the fold onto the page, the darkest last, then a few pulls down the thread. */
+function fold(paper, res, sides, accents = ["#6a5cb0", "#8478c4", "#4c4694", "#9a8cc0"]) {
+  const e = easel(paper, { seed: 37, quant: 6, accents, accentRate: 0.5, accentMix: 0.4 });
+  const { r } = e;
+  for (let d = 82; d > 0; d -= 10)
+    for (const side of sides) for (const y of shuffled(r, run(Math.round((FOOT - TOP) / 12), (_i, t) => mix(TOP + 2, FOOT - 3, t) + r.gauss() * 8))) {
+      const [from, l] = [Math.max(2, d - 4 + r.gauss() * (6 + d * 0.16)), r.range(32, 74) + d * r.range(0.1, 0.6)];
+      const pts = run(4, (_i, t) => pt(SPINE + side * (from + l * t), y).map((v) => v * res));
+      // now and then the light is dragged back into the shade, so the two close like fingers
+      e.stroke(d > 20 && r() < 0.36 ? pts.reverse() : pts, r.range(12, 24), { turn: 1e3, streaks: 0.4, jitter: 8, gain: -3 });
+    }
+  for (let i = 0; i < 26 * sides.length; i++) {
+    const [x, y, l] = [SPINE + sides[i % sides.length] * r() ** 1.5 * 26, r.range(TOP - 4, FOOT - 80), r.range(90, 260)];
+    e.stroke(run(Math.ceil(l / 30) + 1, (_i, t) => pt(x, y + l * t).map((v) => v * res)), r.pick([4, 6, 9]), { turn: 90, jitter: 14 });
+  }
+  return e.work;
+}
+/** The silk marker, in long pulls that turn over with it. */
+function ribbon(img, res) {
+  const only = copy(img);
+  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) { const i = (y * img.width + x) * 4; const off = Math.abs(x / res - ribbonAt(y / res)); if (off > 13 || (y > 800 * res && img.data[i + 2] - img.data[i + 1] < 26)) only.data[i + 3] = 0; }
+  const e = easel(only, { seed: 44, quant: 8, accents: [P.periwinkle, P.violet, P.blush], accentRate: 0.2, accentMix: 0.25, punch: 0.25 });
+  for (const [w, n, long, tol] of [[15, 44, [70, 190], 0], [7, 60, [50, 170], 16], [3, 30, [40, 130], 24]])
+    for (let i = 0; i < n; i++) {
+      const [o, y, l] = [e.r.range(-8.5, 8.5), mix(118, 830, (i + e.r()) / n), e.r.range(...long)];
+      e.stroke(run(Math.ceil(l / 18) + 1, (_i, t) => { const v = Math.min(846, y + l * t); return [ribbonAt(v) + o, v].map((q) => q * res); }), w, { turn: 120, tol, jitter: 14, spill: 2, streaks: w > 10 ? 1 : 0 });
+    }
+  return e.work;
+}
+/** Raw fibre where the page was rubbed: a hard dry brush, light one way and grey in its lee. */
+function scrape(work, res) {
+  const r = rng(71);
+  for (const path of scraped) for (let k = 0; k < 7; k++) {
+    const lee = k > 5;
+    const [o, from] = [lee ? 15 + r.gauss() * 3 : r.range(-13, 13), Math.floor(r() * 2.6)];
+    work.lay(path.slice(from, from + 3 + Math.floor(r() * 2)).map(([x, y]) => [(x + o * 0.35) * res, (y + o) * res]), r.pick(lee ? ["#a9a3b8", "#b0a49a", "#9a9cba"] : ["#fffdf6", "#faf4e6", "#f6efe2"]), r.range(2, lee ? 4 : 8));
+  }
+}
+const RINGS = [[1204, 640, 62, "#845334", 40], [1130, 690, 26, "#6f4632", 26]];
+
+/** The cut edge of each sheet, in thin pulls that turn with it. */
+function rims(e, res, sides) {
+  const { r } = e;
+  for (const side of sides) for (const inset of [5, 2.5]) {
+    const edge = outline(side).slice(0, 180).map((q) => [q[0], q[1]]);
+    for (let i = 0; i < 176; ) {
+      const n = Math.floor(r.range(7, 20));
+      const mid = [SPINE + side * 310, 440];
+      const line = edge.slice(i, i + n).filter((_, k) => k % 2 === 0).map(([x, y]) => [(x + (Math.abs(x - mid[0]) > 290 ? Math.sign(mid[0] - x) * inset : 0)) * res, (y + (Math.abs(y - lift(x) - mid[1]) > 290 ? Math.sign(mid[1] - y + lift(x)) * inset : 0)) * res]);
+      if (line.length > 2) e.stroke(r() < 0.3 ? line.reverse() : line, r.range(4, 8), { turn: 110, jitter: 12, spill: 1 });
+      i += Math.ceil(n * 0.66);
+    }
+  }
+}
+/** Tea: thin washes dragged round the foot of a cup, nowhere quite closed. */
+function tea(res, list) {
+  const r = rng(61);
+  const out = [];
+  for (const [x, y, R, tone, n] of list)
+    for (let i = 0; i < n; i++) {
+      const [a, s] = [r() * TAU, r.range(0.7, 2.3)];
+      const [k, w] = [R + r.gauss() * R * 0.045, r.range(1.5, i % 3 ? R * 0.07 : R * 0.15) * res];
+      const c = Math.cos(0.2);
+      const q = Math.sin(0.2);
+      const pts = run(Math.ceil(s * 4) + 2, (_i, t) => { const [u, v] = [Math.cos(a + s * t) * k, Math.sin(a + s * t) * k * 0.86]; return [x + u * c - v * q, y + lift(x) + u * q + v * c].map((m) => Math.round(m * res)); });
+      out.push(`<path stroke="${tone}" stroke-opacity="${r.range(0.08, 0.24).toFixed(2)}" stroke-width="${Math.round(w)}" d="M${pts[0].join(" ")}l${pts.slice(1).map((p, j) => `${p[0] - pts[j][0]} ${p[1] - pts[j][1]}`).join(" ")}"/>`);
+    }
+  return `<g data-brush="1" fill="none" stroke-linecap="round" stroke-linejoin="round">${out.join("")}</g>`;
+}
+/** What of a study lies where `keep(u, v)` says, in plate units. */
+function only(img, keep) {
+  const [out, res] = [copy(img), img.width / W];
+  for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) if (!keep(x / res, y / res)) out.data[(y * img.width + x) * 4 + 3] = 0;
+  return out;
+}
+/** Tooling on the boards: ruled gold in broken pulls, and a loaded dab with its shadow and its light for every stud. */
+function gild(res) {
+  const r = rng(83);
+  const work = pulls();
+  const lay = (pts, tone, w) => work.lay(pts.map((q) => q.map((v) => v * res)), tone, w * res);
+  const low = (x) => 838 + (12 * Math.abs(x - 700)) / 670;
+  const rule = (at, from, to, w) => { for (let s = from; s < to; ) { const l = r.range(40, 130); if (r() < 0.86) lay(run(4, (_i, t) => at(Math.min(to, s + l * t), r.gauss() * 0.4)), r.pick(["#9c6d2a", "#c28f3a", "#7a5426", "#d9b163"]), w * r.range(0.7, 1.4)); s += l * r.range(0.7, 0.95); } };
+  for (const x of [36, 53, 1347, 1364]) rule((y, o) => [x + o, y], 244, 736, 2.4);
+  for (const k of [7, 18]) rule((x, o) => [x, low(x) - k + o], 140, 1260, 2.6);
+  const stud = (x, y, q) => {
+    lay([[x + q * 0.7, y - q * 0.1], [x + q * 0.1, y + q * 1]], "#0c0f2c", q * 1.7);
+    lay([[x - q * 0.5, y - q * 0.5], [x + q * 0.6, y + q * 0.5]], r.pick(["#b57f2c", "#c8922e", "#a26f31"]), q * r.range(1.5, 2));
+    lay([[x - q * 0.7, y - q * 0.1], [x + q * 0.1, y - q * 0.6]], r.pick(["#f6e6b4", "#e9cc84"]), q * 0.7);
+  };
+  for (const x of [44, 1356]) for (let y = 252; y < 730; y += 22) stud(x + r.gauss(), y + r.range(-2, 2), 3 * r.range(0.85, 1.2));
+  for (let i = 0; i < 60; i++) {
+    const x = mix(146, 1254, i / 59);
+    const y = low(x) - 12;
+    if (i % 2) stud(x, y, 2 * r.range(0.9, 1.2));
+    else for (const k of [-1, 1]) lay([[x - k, y + r.gauss() * 0.5], [x + k * 4, y - 2.5], [x + k * 8, y + 0.5]], r.pick(["#c28f3a", "#d9b163", "#a26f31"]), r.range(2.4, 3.6));
+  }
+  return work.svg();
+}
+/** Lit windows, a touch each. */
+function lamps(res) {
+  const r = rng(91);
+  const work = pulls();
+  for (const [x, y] of panes) { const [u, v] = pt(x + 1.2, y); work.lay([[u * res, v * res], [(u + r.gauss() * 0.5) * res, (v + r.range(2.6, 4.4)) * res]], r.pick(["#f0c45c", "#e3a53e", "#f8e2a0"]), r.range(2.6, 4.2)); }
+  return work.svg();
+}
+const leafBed = (sides, res, tone) => `<path fill="${tone}" d="${sides.map((s) => `M${outline(s).map((q) => `${(q[0] * res).toFixed(1)} ${(q[1] * res).toFixed(1)}`).join("L")}Z`).join("")}"/>`;
+const bed = (img, tone) => `<path fill="${tone}" d="${silhouette(img, 1.1).map((l) => `M${l.map((p) => p.join(" ")).join("L")}Z`).join("")}"/>`;
+
 export default {
   book() {
     const { res, img } = pages(false);
-    const p = paint(img, {
+    const sides = [-1, 1];
+    const { paper, rest } = part(img, res, sides);
+    const under = (x, y) => y / res - lift(x / res) > FOOT - 6 && x > 84 * res && x < 1316 * res && y < 812 * res;
+    const p = paint(rest, {
+      brush: true,
       layers: [
-        { w: 42, len: [3, 9], tol: 0, gap: 0.95, jitter: 7, bristles: 7 },
-        { w: 20, len: [3, 10], tol: 34, gap: 1.05, jitter: 8, bristles: 4 },
-        { w: 9, len: [3, 12], tol: 58, gap: 1.3, jitter: 9, bristles: 2 },
-        { w: 4, len: [3, 15], tol: 88, gap: 1.8, jitter: 7 },
-        { w: 2, len: [5, 18], tol: 134, gap: 3, jitter: 5 },
+        { w: 26, len: [4, 11], tol: 0, gap: 0.64, jitter: 11, bristles: 4 },
+        { w: 12, len: [4, 12], tol: 50, gap: 0.95, jitter: 12, bristles: 2 },
+        { w: 6, len: [4, 14], tol: 88, gap: 1.3, jitter: 12, bristles: 1 },
+        { w: 3, len: [5, 16], tol: 130, gap: 2.1, jitter: 9, bristles: 1 },
       ],
-      accents: ACCENT.stone, accentRate: 0.13, accentMix: 0.2, sigma: 5, seed: 21, quant: 17, specks: 900, speckTones: ["#b89a66", "#8f93b8", P.bone, "#c9b48c"],
-      flow: (x) => { const u = x / res; return Math.atan2(lift(u + 2) - lift(u - 2), 4); }, flowWeight: 1.1,
-      detail: (x, y) => { const f = y / res - lift(x / res); return f > 764 ? 2 : x > 770 * res && x < 1240 * res && f < 430 ? 0.74 : 1.16; },
+      accents: ACCENT.stone, accentRate: 0.16, accentMix: 0.26, sigma: 4, seed: 21, quant: 15, edge: 0.5,
+      detail: (x, y) => (under(x, y) ? 2.8 : (x < 150 * res || x > 1250 * res) && (y < 240 * res || y > 730 * res) ? 0.75 : 1.7),
+      flow: (x, y) => { const [u, v] = [x / res, y / res]; const f = v - lift(u); if (f > FOOT - 6 && u > 84 && u < 1316 && v < 812) { const k = Math.min(1, (f - FOOT) / 60); return Math.atan2((lift(u + 2) - lift(u - 2)) * (1 - k), 4); } return u < 60 || u > 1340 ? Math.PI / 2 : null; }, flowWeight: 1.2,
     });
+    const e = easel(paper, { seed: 31, quant: 6, accents: [P.blush, P.blush, "#e8dccb", P.periwinkle, P.chalk], accentRate: 0.36, accentMix: 0.26, punch: 0.08 });
+    const open = (x) => Math.abs(x - SPINE) > 90;
+    sweep(e, res, sides, { w: 46, across: 0.55, along: 120, long: [150, 360], streaks: 3.4, jitter: 5, turn: 60, gain: 5 });
+    sweep(e, res, sides, { w: 24, across: 0.8, along: 74, long: [90, 260], streaks: 2, jitter: 6, turn: 46, tol: 18, gain: 6, keep: open });
+    sweep(e, res, sides, { w: 11, across: 1.1, along: 60, long: [60, 200], streaks: 0.6, jitter: 7, turn: 44, tol: 34, gain: 6, keep: open });
+    rims(e, res, sides);
+    leftWash(e.work, res);
+    scrape(e.work, res);
+    const well = fold(paper, res, sides);
+    const silk = ribbon(img, res);
     const ink = pen();
     leftInk(ink);
     ghosts(ink);
     leaves(ink);
-    return { svg: plate(W, H, res, pack(p.body), ink.svg(res)), study: img, count: p.count };
+    return { svg: plate(W, H, res, bed(img, "#a3969c"), bed(only(img, (u, v) => u < 84 || u > 1316 || v > 812 || ((u < 230 || u > 1170) && v < 190)), "#1b2354"), pack(p.body), gild(res), leafBed(sides, res, "#cfc8ca"), bed(only(paper, (u) => Math.abs(u - SPINE) < 13), "#3f3b70"), e.work.svg(), well.svg(), tea(res, [...RINGS, [196, 640, 50, "#8d7a9e", 24]]), silk.svg(), ink.svg(res)), study: img, count: p.count + e.work.count + silk.count };
   },
   "book-ink"() {
     const { res, img } = pages(true);
-    const p = paint(img, {
+    const { paper } = part(img, res, [1]);
+    const silk = ribbon(img, res);
+    const e = easel(paper, { seed: 32, quant: 6, accents: [P.ochre, P.violet, P.blush, P.straw], accentRate: 0.18, accentMix: 0.2, punch: 0.05 });
+    const open = (x) => x - SPINE > 90;
+    // nothing is laid where the picture will cover it
+    const bare = (x, y) => x < CX0 + 8 || x > CX1 - 8 || y < CY0 + 8 || y > CY1 - 8;
+    sweep(e, res, [1], { w: 46, across: 0.55, along: 120, long: [150, 360], streaks: 3, jitter: 6, turn: 60, keep: bare });
+    sweep(e, res, [1], { w: 24, across: 0.85, along: 78, long: [90, 260], streaks: 1.6, jitter: 7, turn: 46, tol: 24, keep: (x, y) => open(x) && bare(x, y) });
+    sweep(e, res, [1], { w: 11, across: 1.3, along: 66, long: [60, 200], streaks: 0.5, jitter: 7, turn: 44, tol: 42, keep: (x, y) => open(x) && bare(x, y) });
+    rims(e, res, [1]);
+    const well = fold(paper, res, [1], ["#6d4a5e", "#8a6a86", "#5a4470", "#a8845a"]);
+    // the picture has its own weather, and is painted for itself
+    const view = only(img, (u, v) => u > CX0 - 1 && u < CX1 + 1 && v - lift(u) > CY0 - 1 && v - lift(u) < CY1 + 1);
+    const p = paint(view, {
+      brush: true,
       layers: [
-        { w: 36, len: [3, 9], tol: 0, gap: 0.95, jitter: 7, bristles: 6 },
-        { w: 17, len: [3, 10], tol: 34, gap: 1.05, jitter: 9, bristles: 4 },
-        { w: 7.5, len: [3, 12], tol: 54, gap: 1.25, jitter: 10, bristles: 2 },
-        { w: 3.4, len: [2, 13], tol: 80, gap: 1.7, jitter: 8 },
-        { w: 1.8, len: [2, 12], tol: 126, gap: 2.4, jitter: 5 },
+        { w: 22, len: [4, 10], tol: 0, gap: 0.6, jitter: 9, bristles: 4 },
+        { w: 11, len: [4, 11], tol: 44, gap: 0.9, jitter: 10, bristles: 2 },
+        { w: 5, len: [4, 12], tol: 86, gap: 1.35, jitter: 10, bristles: 1 },
+        { w: 2.5, len: [4, 12], tol: 150, gap: 2.4, jitter: 6, bristles: 1 },
       ],
-      accents: [P.ochre, P.violet, P.blush, P.cobalt, P.straw], accentRate: 0.16, accentMix: 0.24, sigma: 4, seed: 22, flow: (x, y) => { const u = x / res; return y / res - lift(u) < 420 ? null : Math.atan2(lift(u + 2) - lift(u - 2), 4); }, flowWeight: 1.1, quant: 17, specks: 300, speckTones: ["#c79a4c", P.umber, P.bone],
+      accents: [P.ochre, P.violet, P.blush, P.cobalt, P.straw], accentRate: 0.16, accentMix: 0.24, sigma: 4, seed: 22, quant: 15, edge: 0.3,
     });
     const ink = pen();
     cityInk(ink);
     rightType(ink);
-    return { svg: plate(W, H, res, pack(p.body), ink.svg(res)), study: img, count: p.count };
+    return { svg: plate(W, H, res, leafBed([1], res, "#c9a468"), bed(only(paper, (u) => u - SPINE < 13), "#33264a"), e.work.svg(), well.svg(), tea(res, RINGS), silk.svg(), bed(view, "#24306e"), pack(p.body), lamps(res), ink.svg(res)), study: img, count: p.count + e.work.count + silk.count };
   },
   "moth-wing"() {
     const [w, h, res] = [100, 116, 5];
@@ -495,21 +727,47 @@ export default {
       return [0, 0, 0, 0];
     });
     const p = paint(img, {
+      brush: true, hand: 0.92,
       layers: [
-        { w: 22, len: [2, 6], tol: 0, gap: 1, jitter: 9, bristles: 4 },
-        { w: 11, len: [2, 7], tol: 44, gap: 1.05, jitter: 11, bristles: 2 },
-        { w: 5.5, len: [2, 8], tol: 74, gap: 1.35, jitter: 11, bristles: 1 },
-        { w: 2.8, len: [3, 11], tol: 150, gap: 2.6, jitter: 10 },
+        { w: 24, len: [4, 8], tol: 0, gap: 0.7, jitter: 12, bristles: 2 },
+        { w: 11, len: [4, 11], tol: 70, gap: 1.05, jitter: 14, bristles: 1 },
+        { w: 6, len: [5, 12], tol: 140, gap: 1.9, jitter: 13, bristles: 1 },
       ],
-      accents: ACCENT.bloom, accentRate: 0.16, accentMix: 0.3, sigma: 4, seed: 4, quant: 17, specks: 260, speckTones: [P.chalk, P.umber, P.midnight],
+      accents: ACCENT.bloom, accentRate: 0.16, accentMix: 0.3, sigma: 4, seed: 4, quant: 15, edge: 0.24, specks: 50, speckTones: [P.chalk, P.umber, P.midnight],
       flow: (x, y) => Math.atan2(60 - y / res, 100 - x / res), flowWeight: 1.6,
     });
-    // fringe: loose scales along the outer edges
     const r = rng(6);
-    const by = new Map();
-    for (const [poly, from, to] of [[FORE, 13, 44], [HIND, 10, 44]]) for (let i = 0; i < 190; i++) { const [x, y] = poly[Math.floor(r.range(from, to))]; const a = Math.atan2(y - 60, x - 100) + r.gauss() * 0.4; const l = r.range(6, 17); const c = r.pick(["#ddd8e8", "#eee8da", "#776f9c", "#4b4270", "#a08468"]); by.set(c, `${by.get(c) ?? ""}M${Math.round((x + r.gauss()) * res)} ${Math.round((y + r.gauss()) * res)}l${Math.round(Math.cos(a) * l)} ${Math.round(Math.sin(a) * l)}`); }
-    const fringe = `<g fill="none" stroke-linecap="round" stroke-width="2.4">${[...by].map(([c, d]) => `<path stroke="${c}" d="${d}"/>`).join("")}</g>`;
-    return { svg: plate(w, h, res, fringe, pack(p.body)), study: img, count: p.count };
+    const [scales, marks] = [pulls(), pulls()];
+    const px = (pts) => pts.map((q) => q.map((v) => v * res));
+    // loose scales along the outer edges, flicked off the wing
+    for (const [poly, from, to] of [[FORE, 13, 44], [HIND, 10, 44]]) for (let i = 0; i < 76; i++) { const [x, y] = poly[Math.floor(r.range(from, to))]; const a = Math.atan2(y - 60, x - 100) + r.gauss() * 0.4; const l = r.range(3.2, 5.6); const [u, v] = [x + r.gauss() - Math.cos(a), y + r.gauss() - Math.sin(a)]; scales.lay(px([[u, v], [u + Math.cos(a) * l, v + Math.sin(a) * l]]), r.pick(["#ddd8e8", "#eee8da", "#776f9c", "#4b4270", "#a08468"]), r.range(3, 5.5)); }
+    // veins and the long scales between them, each one pull from the root to the edge
+    for (const [poly, eye, step] of [[FORE, eyes[0], 1 / 12], [HIND, eyes[1], 1 / 8]]) {
+      const ray = (a, from, bend) => {
+        const at = (d) => { const b = a + bend * (d / 90) ** 2; return [100 - Math.cos(b) * d, 60 - Math.sin(b) * d]; };
+        let d = from;
+        while (d < 120 && inside(poly, ...at(d + 3)) && Math.hypot(at(d)[0] - eye.x, at(d)[1] - eye.y) > eye.r * 1.24) d += 2;
+        return d - from < 12 ? null : px(run(5, (_i, t) => at(mix(from, d, t))));
+      };
+      for (let k = -14; k < 15; k++) {
+        const vein = ray(k * step, r.range(9, 16), r.gauss() * 0.05);
+        if (vein) marks.lay(vein, r.pick(["#4f4a7e", "#5d578c", "#433c6c", "#6a659c"]), r.range(3, 5.5));
+        for (let i = 0; i < 2; i++) { const scale = ray((k + r()) * step, r.range(14, 62), r.gauss() * 0.08); if (scale) marks.lay(scale.slice(0, r.pick([3, 4, 5])), r.pick(["#f0ebe0", "#cfcbe6", "#a9b0e4", "#6a6aa8", "#b9a08c"]), r.range(2.5, 5.5)); }
+      }
+    }
+    // eyes: rings turned with the wrist, a loaded pupil, one light
+    for (const { x, y, r: R } of eyes) {
+      const ring = (k, tone, w, n, s = 2.6) => { const from = r() * TAU; for (let i = 0; i < n; i++) { const a = from + (i / n) * TAU; marks.lay(px(run(6, (_i, t) => [x + (Math.cos(a + s * t) * R * k) / 1.05, y + Math.sin(a + s * t) * R * k])), Array.isArray(tone) ? r.pick(tone) : tone, w * R * res * r.range(0.9, 1.15)); } };
+      ring(1.12, ["#e2dae0", "#cfc8dc", "#ece4d6"], 0.13, 3, 2.2);
+      ring(0.6, "#2a2c66", 0.5, 4);
+      ring(0.93, ["#1e1c44", "#262250"], 0.24, 4);
+      ring(0.73, ["#c8922e", "#b27a26", "#dcae52"], 0.24, 4);
+      ring(0.77, "#efcf86", 0.07, 2, 1.3);
+      ring(0.52, ["#5b6cd4", "#4656b8", "#7f8ee6"], 0.17, 3);
+      marks.lay(px([[x - R * 0.22, y - R * 0.16], [x + R * 0.2, y + R * 0.18]]), "#151a48", R * 0.74 * res);
+      marks.lay(px([[x - R * 0.16, y - R * 0.12], [x + R * 0.1, y + R * 0.02]]), "#f8f3e4", R * 0.3 * res);
+    }
+    return { svg: plate(w, h, res, scales.svg(), bed(img, "#a9a3c6"), pack(p.body), marks.svg()), study: img, count: p.count + marks.count + scales.count };
   },
   "moth-body"() {
     const [w, h, res] = [30, 100, 5];
@@ -540,14 +798,36 @@ export default {
       for (const s of [-1, 1]) { g.fillStyle = "#0c0e2a"; g.beginPath(); g.ellipse(15 + s * 3.4, 21.500, 1.6, 2, 0, 0, 7); g.fill(); g.fillStyle = "#dfe4ff"; g.beginPath(); g.arc(15 + s * 3.4 - 0.5, 20.800, 0.5, 0, 7); g.fill(); }
       for (let i = 0; i < 40; i++) hair(15 + r.gauss() * 2.4, 93, Math.PI / 2 + r.gauss() * 0.5, r.range(2, 6), r.pick(["#8c7a92", "#d9cfc4", "#3c3058"]), 0.4);
     });
+    const half = (y) => (y < 26 ? 4.4 * Math.sqrt(Math.max(0, 1 - ((y - 23) / 5) ** 2)) : y < 50 ? 7.6 * Math.sqrt(Math.max(0, 1 - ((y - 38) / 15) ** 2)) : 6.8 * Math.max(0, 1 - ((y - 48) / 50) ** 2.2));
+    // feelers and legs are too fine for the painter: they are drawn with the point of the brush
+    for (let y = 0; y < h * res; y++) for (let x = 0; x < w * res; x++) if (y < 17.500 * res || Math.abs(x / res - 15) > half(y / res) + (y < 60 * res ? 1.6 : 3.4)) img.data[(y * w * res + x) * 4 + 3] = 0;
     const p = paint(img, {
+      brush: true, hand: 0.2,
       layers: [
-        { w: 12, len: [2, 5], tol: 0, gap: 0.9, jitter: 9, bristles: 4 },
-        { w: 4.5, len: [2, 7], tol: 50, gap: 1.1, jitter: 10, bristles: 1 },
-        { w: 2.2, len: [3, 9], tol: 88, gap: 1.7, jitter: 9 },
+        { w: 13, len: [3, 6], tol: 0, gap: 0.7, jitter: 10, bristles: 2 },
+        { w: 6, len: [3, 8], tol: 84, gap: 1.1, jitter: 13, bristles: 1 },
+        { w: 3, len: [4, 9], tol: 165, gap: 2.4, jitter: 10, bristles: 1 },
       ],
-      accents: ACCENT.bloom, accentRate: 0.12, accentMix: 0.3, sigma: 2, seed: 8, quant: 17,
+      accents: ACCENT.bloom, accentRate: 0.14, accentMix: 0.3, sigma: 2, seed: 8, quant: 15, edge: 0.32,
     });
-    return { svg: plate(w, h, res, pack(p.body)), study: img, count: p.count };
+    const r = rng(23);
+    const [limbs, fur] = [pulls(), pulls()];
+    const px = (pts) => pts.map((q) => q.map((v) => v * res));
+    for (const s of [-1, 1]) {
+      const an = curve([15 + s * 1.6, 20], [15 + s * 3, 12], [15 + s * 7, 6], [15 + s * 12.500, 3], 16);
+      an.forEach(([x, y], i) => {
+        if (i < 2) return;
+        const l = 3.4 * Math.sin(Math.PI * Math.min(1, (i / 15) * 0.88 + 0.1));
+        for (const [a, k] of [[-Math.PI / 2 + s * 0.15, 0.8], [Math.PI / 2 - s * 0.55, 1]]) limbs.lay(px([[x, y], [x + Math.cos(a) * l * k * 0.6, y + Math.sin(a) * l * k * 0.6], [x + Math.cos(a + s * 0.25) * l * k, y + Math.sin(a + s * 0.25) * l * k]]), r.pick(["#5b4a78", "#3a2f5c", "#6d5a86", "#8a6a4a"]), r.range(2.6, 3.8));
+      });
+      limbs.lay(px(an.filter((_, i) => i % 3 === 0)), "#2a2146", 4.5);
+      for (const [y, l] of [[36, 9], [43, 10]]) limbs.lay(px([[15 + s * 5, y - 1], [15 + s * 8, y - 0.2], [15 + s * l * 1.1, y + 5]]), "#2a2146", 6);
+    }
+    // down on the shoulders, the rings of the tail, and the two eyes
+    for (let i = 0; i < 28; i++) { const y = r.range(23, 40); const u = r.range(-0.85, 0.85); const x = 15 + u * half(y); const l = r.range(4, 9); fur.lay(px([[x, y], [x + u * l * 0.2, y + l * 0.5], [x + u * l * 0.3, y + l]]), r.pick(u < 0.2 ? ["#efe7da", "#d9d2e4", "#c6bcd2", "#a99cc0"] : ["#a99cc0", "#8a7a9c", "#5a4a74", "#c6bcd2"]), r.range(3, 6)); }
+    for (let y = 53; y < 90; y += 7.6) for (let i = 0; i < 2; i++) { const m = half(y) * 0.86; const v = y + i * 1.3 + r.gauss() * 0.4; fur.lay(px([[15 - m, v], [15, v + 1.6], [15 + m * r.range(0.7, 1), v + 0.2]]), r.pick(["#2a2148", "#3b2c4e", "#4a3040"]), r.range(5, 8)); }
+    for (let i = 0; i < 11; i++) { const [u, l] = [r.gauss(), r.range(6, 12)]; const y = r.range(84, 89); fur.lay(px([[15 + u * 1.6, y], [15 + u * 2.2, y + l * 0.5], [15 + u * 4, Math.min(98, y + l)]]), r.pick(["#8c7a92", "#d9cfc4", "#3c3058", "#a99cc0", "#5a4a74"]), r.range(4, 7.5)); }
+    for (const s of [-1, 1]) { fur.lay(px([[15 + s * 3.4, 20.400], [15 + s * 3.7, 22.500]]), "#0c0e2a", 15); fur.lay(px([[15 + s * 3.4 - 0.7, 20.700], [15 + s * 3.4, 20.500]]), "#dfe4ff", 4.5); }
+    return { svg: plate(w, h, res, limbs.svg(), bed(img, "#7d7098"), pack(p.body), fur.svg()), study: img, count: p.count + limbs.count + fur.count };
   },
 };

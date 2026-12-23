@@ -2,7 +2,9 @@
 // the Victorian building kit the skylines are assembled from.
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { paint, rng } from "../painter.js";
+import { blend } from "../palette.js";
 import { box, expose, group, lathe, plate3, place, ring, rod, THREE, tube } from "../studio.js";
+import { fits, outline } from "./helpers/pulls.js";
 
 const T = Math.PI * 2;
 
@@ -157,6 +159,21 @@ export function paintTile(img, pad, options) {
   const w = img.width - pad * 2;
   const p = paint(img, options);
   let count = 0;
+  if (options.brush) {
+    const body = slim(p.body).replace(/stroke-width="([\d.]+)" d="([^"]*)"/g, (_, lw, d) => {
+      let out = "";
+      for (const sub of d.split("M").slice(1)) {
+        const pts = [];
+        const v = sub.match(/-?\d+/g).map(Number);
+        for (let i = 0; i + 1 < v.length; i += 2) pts.push(i ? [pts.at(-1)[0] + v[i], pts.at(-1)[1] + v[i + 1]] : [v[0] - pad, v[1]]);
+        if (pts[0][0] < 0 || pts[0][0] >= w) continue;
+        count++;
+        out += repeated(pts, Number(lw), w).map(trail).join("");
+      }
+      return `stroke-width="${lw}" d="${out}"`;
+    });
+    return { body: body.replace(/<path [^>]* d=""\/>/g, ""), count };
+  }
   const body = p.body.replace(/ d="([^"]*)"/g, (_, d) => {
     let out = "";
     for (const sub of d.split("M").slice(1)) {
@@ -174,6 +191,170 @@ export function paintTile(img, pad, options) {
     return ` d="${out}"`;
   });
   return { body: slim(body.replace(/<path [^>]* d=""\/>/g, "")), count };
+}
+
+const half = (v) => Math.round(v * 2) / 2;
+const trail = (pts) => `M${pts[0].join(" ")}${pts.length < 2 ? "h0" : `l${pts.slice(1).map(([x, y], i) => `${x - pts[i][0]} ${y - pts[i][1]}`).join(" ")}`}`;
+const NUDGE = [0, 0.5, -0.5, 1, -1];
+const NUDGES = NUDGE.flatMap((a) => NUDGE.flatMap((b) => NUDGE.flatMap((c) => NUDGE.map((d) => [a, b, c, d])))).sort((p, q) => p.reduce((s, v) => s + v * v, 0) - q.reduce((s, v) => s + v * v, 0));
+/**
+ * A stroke, and its other half on the far side of the tile if it crosses an edge.
+ * The brush takes its character from where a stroke lies, so the other half is
+ * nudged by a hair until both are the same pull and the seam closes.
+ */
+function repeated(pts, width, w) {
+  const xs = pts.map((p) => p[0]);
+  const room = width * 0.7 + 2;
+  const shifts = [Math.min(...xs) < room && w, Math.max(...xs) > w - room && -w].filter(Boolean);
+  if (!shifts.length) return [pts];
+  const want = outline(pts, width, 0.7);
+  return [pts, ...shifts.map((dx) => {
+    let [best, off] = [null, 1e9];
+    for (const [a, b, c, d] of pts.length > 1 ? NUDGES : [[0, 0, 0, 0]]) {
+      const twin = pts.map(([x, y], i) => (i === 0 ? [x + dx + a, y + b] : i === pts.length - 1 ? [x + dx + c, y + d] : [x + dx, y]));
+      const got = outline(twin, width, 0.7);
+      let far = got.length === want.length ? 0 : 1e6;
+      if (!far) for (let i = 0; i < got.length && far < off; i++) far = Math.max(far, Math.abs(got[i][0] - want[i][0] - dx), Math.abs(got[i][1] - want[i][1]));
+      if (far < off) [best, off] = [twin, far];
+      if (off < Math.max(0.8, width * 0.05)) break;
+    }
+    return best;
+  })];
+}
+/** Lines for the brush in tile units, [tone, width, points, opacity?], gathered in small lots so later ones still cover. */
+export function pulled(list, w, lot = 50) {
+  let out = "";
+  for (let i = 0; i < list.length; i += lot) {
+    const by = new Map();
+    for (const [tone, lw, raw, a = 1] of list.slice(i, i + lot)) {
+      const shift = -Math.floor(raw[0][0] / w) * w;
+      const pts = raw.map(([x, y]) => [half(x + shift), half(y)]).filter((p, k, l) => !k || p[0] !== l[k - 1][0] || p[1] !== l[k - 1][1]);
+      const width = Math.max(1, half(lw));
+      const key = `stroke="${tone}" stroke-width="${width}"${a < 1 ? ` stroke-opacity="${a.toFixed(2)}"` : ""}`;
+      by.set(key, (by.get(key) ?? "") + repeated(pts, width, w).map(trail).join(""));
+    }
+    for (const [key, d] of by) out += `<path ${key} d="${d}"/>`;
+  }
+  return `<g data-brush="1" fill="none" stroke-linecap="round">${out}</g>`;
+}
+export const css = (c, s = 12) => `#${c.slice(0, 3).map((v) => Math.max(0, Math.min(255, Math.round(v / s) * s)).toString(16).padStart(2, "0")).join("")}`;
+export const shade = (c, v) => c.slice(0, 3).map((k) => k + v);
+/** The study's colour around a point of the tile, or null outside the forms. */
+export function see(img, pad, x, y, s = 3) {
+  const w = img.width - pad * 2;
+  const c = [0, 0, 0];
+  let n = 0;
+  for (let j = -1; j < 2; j++)
+    for (let i = -1; i < 2; i++) {
+      const [u, v] = [pad + ((((x + i * s) % w) + w) % w), y + j * s];
+      const k = ((v | 0) * img.width + (u | 0)) * 4;
+      if (v < 0 || v >= img.height || img.data[k + 3] < 140) continue;
+      for (let m = 0; m < 3; m++) c[m] += img.data[k + m];
+      n++;
+    }
+  return n > 3 ? c.map((v) => v / n) : null;
+}
+/**
+ * The crests of a field, pulled with the brush: each line finds a crest, runs
+ * along it and lifts where it dies. Works on the tile itself, so lines run on
+ * over its edges. Colours lean from `tone` toward the study by `mix`; lines
+ * within `square(y)` radians of upright or level are drawn so, as a wall is.
+ */
+export function follow(img, pad, field, level, tone, { long = [26, 90], thick = [1.5, 9], min = 14, seed = 1, mix = 0.3, load = 1, slender = 0, floor = 0.54, jitter = 7, bottom = img.height, dir, only, square = () => 0 } = {}) {
+  const [W, H, w, r] = [img.width, img.height, img.width - pad * 2, rng(seed)];
+  const f = field.map((v) => Math.max(-40, v));
+  const [E, G] = [new Float32Array(f.length), new Float32Array(f.length)];
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const i = y * W + x;
+    const [gx, gy] = [f[i + 1] - f[i - 1], f[i + W] - f[i - W]];
+    [E[i], G[i]] = [gy * gy - gx * gx, -2 * gx * gy];
+  }
+  const [e, g] = [mean(mean(E, 1, W, H, 2), W, H, W, 2), mean(mean(G, 1, W, H, 2), W, H, W, 2)];
+  const at = (x, y) => (y | 0) * W + pad + ((((x | 0) % w) + w) % w);
+  const v = (x, y) => (y < 0 || y >= bottom ? -99 : f[at(x, y)]);
+  const low = level * floor;
+  const turn = (x, y) => {
+    const a = dir?.(x, y) ?? 0.5 * Math.atan2(g[at(x, y)], e[at(x, y)]);
+    const plumb = Math.round(a / (Math.PI / 2)) * (Math.PI / 2);
+    return Math.abs(a - plumb) < square(y) ? plumb + (a - plumb) * 0.15 : a;
+  };
+  const used = new Uint8Array(f.length);
+  const seeds = [];
+  for (let y = 0; y < bottom; y++) for (let x = 0; x < w; x++) if (f[at(x, y)] > level && (!only || only(at(x, y)))) seeds.push([x + 0.5, y + 0.5, f[at(x, y)]]);
+  seeds.sort((a, b) => b[2] - a[2]);
+  const list = [];
+  for (const [sx, sy, top] of seeds) {
+    if (used[at(sx, sy)]) continue;
+    const reach = r.range(...long) / 2;
+    const run = (sign) => {
+      const pts = [];
+      let [x, y, dx, dy] = [sx, sy, sign * Math.cos(turn(sx, sy)), sign * Math.sin(turn(sx, sy))];
+      for (let k = 0; k < reach; k += 3) {
+        [x, y] = [x + dx * 3, y + dy * 3];
+        let [best, o] = [-99, 0];
+        for (const c of [0, -0.8, 0.8, -1.6, 1.6]) { const q = v(x - dy * c, y + dx * c); if (q > best + 0.5) [best, o] = [q, c]; }
+        if (best < low || used[at(x, y)]) break;
+        [x, y] = [x - dy * o * 0.6, y + dx * o * 0.6];
+        if (y < 0 || y >= bottom) break;
+        pts.push([x, y]);
+        const a = turn(x, y);
+        let [nx, ny] = [Math.cos(a), Math.sin(a)];
+        const c = nx * dx + ny * dy;
+        if (Math.abs(c) < 0.55) break;
+        if (c < 0) [nx, ny] = [-nx, -ny];
+        const m = Math.hypot(nx + dx, ny + dy);
+        [dx, dy] = [(nx + dx) / m, (ny + dy) / m];
+      }
+      return pts;
+    };
+    let pts = [...run(-1).reverse(), [sx, sy], ...run(1)];
+    const wide = pts.map(([x, y], i) => {
+      const [a, b] = [pts[Math.max(0, i - 1)], pts[Math.min(pts.length - 1, i + 1)]];
+      const m = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const [nx, ny] = [-(b[1] - a[1]) / m, (b[0] - a[0]) / m];
+      let [p, q] = [0, 0];
+      while (p < thick[1] && v(x + nx * p, y + ny * p) > low) p += 0.7;
+      while (q < thick[1] && v(x - nx * q, y - ny * q) > low) q += 0.7;
+      return p + q;
+    }).sort((a, b) => a - b);
+    const lw = Math.min(thick[1], wide[(wide.length * 0.6) | 0]);
+    const k = Math.ceil(lw / 2 + 0.6);
+    for (const [x, y] of pts) for (let b = -k; b <= k; b++) for (let a = -k; a <= k; a++) if (a * a + b * b <= k * k && y + b >= 0 && y + b < H) used[at(x + a, y + b)] = 1;
+    const span = pts.length * 3;
+    // a lone spot is only worth a touch when it is strong
+    if (span * lw < min || span < lw * slender || (span < lw * 1.6 && top < level * 1.6)) continue;
+    if (pts.length < 2) { const a = turn(sx, sy); pts = [[sx - Math.cos(a) * lw * 0.5, sy - Math.sin(a) * lw * 0.5], [sx + Math.cos(a) * lw * 0.6, sy + Math.sin(a) * lw * 0.6]]; }
+    const [a, b] = [pts[0], pts.at(-1)];
+    if ((b[0] - a[0] + (b[1] - a[1]) * 1.4 < 0) !== r() < 0.18) pts.reverse();
+    // the tail thins away before the form does, so the hand follows through a little
+    const [y, z] = [pts.at(-2), pts.at(-1)];
+    const m = Math.hypot(z[0] - y[0], z[1] - y[1]) || 1;
+    const on = Math.min(7, Math.max(lw * 0.35, span * 0.14));
+    const end = [z[0] + ((z[0] - y[0]) / m) * on, z[1] + ((z[1] - y[1]) / m) * on];
+    const c = shade(blend(tone, see(img, pad, ...pts[pts.length >> 1], 1) ?? tone, mix * r.range(0.5, 1.5)), r.gauss() * jitter);
+    list.push([css(c), Math.max(thick[0], lw * load * r.range(1.1, 1.4) * Math.min(1, 0.4 + (span / lw) * 0.16)), [...simplify(pts, 0.8), end]]);
+  }
+  return list;
+}
+/** How near the outline a pixel of the forms lies: a field whose crest is the contour itself. */
+export function rim(img, k = 2) {
+  const [W, H, a] = [img.width, img.height, alpha(img)];
+  const b = mean(mean(a, 1, W, H, k), W, H, W, k);
+  return a.map((v, i) => (v > 128 ? 255 - b[i] : -40));
+}
+/** Running mean over 2k + 1 samples of m lines of n samples, along (s = 1) or across (s = width) the rows. */
+function mean(a, s, n, m, k) {
+  const b = new Float32Array(a.length);
+  const t = s === 1 ? n : 1;
+  for (let j = 0; j < m; j++) {
+    let acc = a[j * t] * (k + 1);
+    for (let i = 0; i < k; i++) acc += a[j * t + i * s];
+    for (let i = 0; i < n; i++) {
+      acc += a[j * t + Math.min(n - 1, i + k) * s] - a[j * t + Math.max(0, i - k - 1) * s];
+      b[j * t + i * s] = acc / (2 * k + 1);
+    }
+  }
+  return b;
 }
 
 /** Drop the points a stroke does not need; about half the bytes, no visible change. */
@@ -333,10 +514,53 @@ const archLine = (x, y, w, h, z) => {
   return [[x - w / 2, y, z], [x - w / 2, y - h + a, z], [x - w * 0.36, y - h + a * 0.42, z], [x, y - h, z], [x + w * 0.36, y - h + a * 0.42, z], [x + w / 2, y - h + a, z], [x + w / 2, y, z]];
 };
 
+/** Slim pulls up a pointed roof, side by side, each lifting toward the tip. `tune` may bend the colour, or refuse it. */
+export function raise(img, pad, res, { x, y, top, half: wide }, r, { rows = [[0, 4, 0.5], [0.3, 3, 0.42], [0.55, 2, 0.4]], width = 0.4, tune = (c) => c } = {}) {
+  const list = [];
+  const w = img.width - pad * 2;
+  const on = (px, py) => py < 0 || img.data[(Math.min(img.height - 1, py | 0) * img.width + pad + ((((px | 0) % w) + w) % w)) * 4 + 3] > 100;
+  const within = (px, py) => on(px, py) || on(px - 2, py) || on(px + 2, py);
+  for (const [from, n, reach] of rows)
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, from + r.gauss() * 0.06);
+      const b = Math.min(1.03, a + reach * r.range(0.75, 1.3));
+      const u = ((i + 0.5) / n) * 2 - 1 + r.gauss() * 0.12;
+      const at = (t) => [(x + u * 0.86 * wide(Math.min(1, t))) * res, (y - (y - top) * t) * res];
+      const c = see(img, pad, ...at(a + (b - a) * 0.35), 2);
+      if (!c) continue;
+      const tone = tune(c, u);
+      if (!tone) continue;
+      let pts = [0, 0.35, 0.7, 1].map((t) => at(a + (b - a) * t));
+      if (r() < 0.15) pts = pts.reverse();
+      let lw = ((wide(a) * 2 * res) / n) * r.range(1.1, 1.6) * (width / 0.4);
+      while (lw > 1.5 && !fits(pts, lw, within)) lw *= 0.86;
+      list.push([css(tone), Math.max(1.5, lw), pts]);
+      // hairs left standing in the paint
+      for (const v of [r.range(10, 26), -r.range(8, 20)]) if (lw > 5 && r() < 0.7) { const o = r.range(-0.3, 0.3) * lw; list.push([css(shade(tone, v)), lw * r.range(0.12, 0.24), pts.map(([px, py], j) => [px + o * (1 - j * 0.28), py]).slice(r() < 0.5 ? 0 : 1)]); }
+    }
+  return list;
+}
+/** A lit dial: turned gold, a dark rim, ticks flicked inward, two hands. Tones run from bed to light. */
+export function dialed({ x, y, R }, res, r, [bed, body, light, ink]) {
+  const at = (a, k) => [(x + Math.cos(a) * R * k) * res, (y + Math.sin(a) * R * k) * res];
+  const turn = (k, a, b) => Array.from({ length: 6 }, (_, i) => at(a + ((b - a) * i) / 5, k));
+  const q = R * res;
+  const list = [];
+  for (let i = 0; i < 4; i++) list.push([bed, q * 0.62, turn(0.62, i * 1.6 + r.gauss() * 0.2, i * 1.6 + 2.4)]);
+  list.push([body, q * 0.9, [at(2.6, 0.45), at(5.7, 0.55)]]);
+  for (const k of [0.3, 0.6, 0.84]) for (let i = 0; i < 4; i++) { const a = i * 1.57 + r.range(0, 1.2); list.push([r.pick([body, body, light]), q * r.range(0.2, 0.36), turn(k, a, a + r.range(1.2, 2.2))]); }
+  for (let i = 0; i < 5; i++) { const a = r.range(3, 3.5) + i * 1.257; list.push([ink, q * r.range(0.13, 0.19), turn(1.07, a, a + r.range(1.4, 1.8))]); }
+  for (let i = 0; i < 12; i++) { const a = (i / 12) * T + r.gauss() * 0.03; list.push([ink, q * (i % 3 ? 0.075 : 0.11), [at(a, 0.93), at(a, i % 3 ? 0.74 : 0.68)]]); }
+  list.push([ink, q * 0.14, [at(1.57, 0.14), at(-1.57, 0.4), at(-1.57 + r.gauss() * 0.02, 0.8)]], [ink, q * 0.18, [at(3.14, 0.12), at(0, 0.25), at(r.gauss() * 0.02, 0.58)]]);
+  return list;
+}
+
 export function kit(M, r) {
   const lit = (p) => (r() < p * 0.5 ? (Array.isArray(M.lit) ? r.pick(M.lit) : M.lit) : M.dark);
   const line = (pts, k, mat) => tube(pts, k, mat, { sides: 5, seg: pts.length * 4 });
   const K = {
+    /** Where the pointed roofs, domes and dials stand, for strokes laid by hand. */
+    spires: [], domes: [], dials: [],
     lancet(x, y, w, h, z, p = 0.3, frame = true) {
       return group(
         plate3(arch(x, y, w, h), 1, lit(p), { bevel: 0, z: z - 0.5 }),
@@ -389,6 +613,8 @@ export function kit(M, r) {
       const H = b - top;
       const yt = top + H * (clock ? 0.36 : 0.47);
       const stage = (b - yt) / 3;
+      K.spires.push({ x, y: yt - 1, top, half: (t) => w * 0.38 * (1 - t) });
+      if (clock) K.dials.push({ x, y: yt + stage * 0.55, R: w * 0.3 });
       return group(
         slab(x - w / 2, yt, w, b - yt + 20, w, M.wall, z),
         [0, 1, 2].map((i) => [slab(x - w / 2 - 3, yt + stage * i - 2, w + 6, 4, w + 6, M.trim, z), slab(x - w / 2 - 1.5, yt + stage * i + 3, w + 3, 2, w + 3, M.trim, z)]),
@@ -417,6 +643,8 @@ export function kit(M, r) {
       const H = b - top;
       const yt = top + H * r.range(0.32, 0.42);
       const R = w / 2;
+      const flare = [[0, 1.3], [0.07, 1.05], [0.42, 0.62], [0.8, 0.2], [1, 0]];
+      K.spires.push({ x, y: yt, top, half: (t) => { const i = Math.max(1, flare.findIndex((q) => q[0] >= t)); const [[a, p], [b, q]] = [flare[i - 1], flare[i]]; return R * (p + ((q - p) * (t - a)) / (b - a)); } });
       return group(
         lathe(x, [[R, b + 20], [R, yt + 16], [R * 1.16, yt + 8], [R * 1.16, yt]], M.wall, { smooth: false, seg: 28, z }),
         [yt + 16, yt + (b - yt) * 0.42, yt + (b - yt) * 0.72].map((y) => lathe(x, [[R * 1.02, y + 4], [R * 1.1, y + 2], [R * 1.1, y], [R, y - 1]], M.trim, { smooth: false, seg: 28, z })),
@@ -461,6 +689,7 @@ export function kit(M, r) {
       const [R, yb, yd, yl] = [w * 0.31, b - H * 0.33, b - H * 0.55, top + H * 0.17];
       const rise = yd - yl;
       const dome = (t) => R * 0.98 * Math.cos(t * 1.32) ** 0.72;
+      K.domes.push({ x, y: yd, rise, half: (t) => Math.max(R * 0.16, dome(t)) });
       return group(
         slab(x - w / 2, yb, w, H, 60, M.wall, z), slab(x - w / 2 - 4, yb - 4, w + 8, 6, 66, M.trim, z),
         Array.from({ length: 9 }, (_, i) => slab(x - w / 2 + (w * (i + 0.2)) / 9, yb - 12, w * 0.02, 9, 4, M.trim, z + 28)), slab(x - w / 2, yb - 13, w, 2, 5, M.trim, z + 28),

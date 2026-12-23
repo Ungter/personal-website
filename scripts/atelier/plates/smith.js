@@ -2,6 +2,8 @@
 // that roughens a clean render before it is painted.
 import { noise2, rng } from "../painter.js";
 import { ball, group, place, ring, THREE, tube } from "../studio.js";
+import { slim } from "./helpers/pigment.js";
+import { fits } from "./helpers/pulls.js";
 
 /** Turned about a horizontal axis at y = cy: profile is [x, radius] pairs. */
 export function turned(cy, profile, mat, { z = 0, seg = 64, smooth = false } = {}) {
@@ -154,6 +156,25 @@ export function dry(g, r, path, wide, n, tones, { alpha = [0.15, 0.6], w = [0.5,
   g.globalAlpha = 1;
 }
 
+/** Pulls [tone, width, points] in study pixels less `pad`, cut short or slimmed where a tail would leave the form. */
+export function kept(img, list, pad = 0, spill = 1.5) {
+  const { width: w, height: h, data } = img;
+  const on = (x, y) => y >= 0 && y < h && x + pad >= 0 && x + pad < w && data[((y | 0) * w + ((x + pad) | 0)) * 4 + 3] > 110;
+  const near = (x, y) => on(x, y) || on(x - spill, y) || on(x + spill, y) || on(x, y - spill) || on(x, y + spill);
+  return list.flatMap(([tone, width, pts, ...rest]) => {
+    let [line, lw] = [pts, width];
+    for (let k = 0; !fits(line, lw, near); k++) {
+      if (k > 5) return [];
+      const [a, b] = [line.at(-2), line.at(-1)];
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (k % 2) lw *= 0.8;
+      else if (line.length > 2 && l < 8) line = line.slice(0, -1);
+      else line = [...line.slice(0, -1), [a[0] + (b[0] - a[0]) * 0.72, a[1] + (b[1] - a[1]) * 0.72]];
+    }
+    return [[tone, lw, line, ...rest]];
+  });
+}
+
 const straighten = (p, tol) => {
   if (p.length < 3) return p;
   const [a, b] = [p[0], p[p.length - 1]];
@@ -166,8 +187,12 @@ const straighten = (p, tol) => {
   }
   return far <= tol ? [a, b] : [...straighten(p.slice(0, at + 1), tol).slice(0, -1), ...straighten(p.slice(at), tol)];
 };
-/** Same bristles, fewer bytes: drop points on straight runs and chain neighbours with relative moves. */
+/**
+ * Same bristles, fewer bytes: drop points on straight runs and chain neighbours with relative moves.
+ * Brushed coats only lose points: their strokes have an order and a direction.
+ */
 export function pack(body, tol = 0.75) {
+  if (body.startsWith("<g data-brush")) return slim(body, tol);
   // same colour laid within a few strokes of itself becomes one path
   const seen = new Map();
   const paths = [];

@@ -1,15 +1,28 @@
-import { air } from "./helpers/balloon.js";
+import { air, embroider } from "./helpers/balloon.js";
 import { swallow } from "./helpers/swallow.js";
 import { ACCENT, blend, P, plate } from "../palette.js";
 import { noise2, paint, rng } from "../painter.js";
 import { expose, grade, group, place, spiral, THREE, V } from "../studio.js";
-import { blade, bristles, flat, petal, stamens, stem, veins, vessel } from "./helpers/botany.js";
+import { anthers, blade, bristles, chart, flat, hand, leafage, leaflet, petal, petals, stalk, stamens, stem, vessel } from "./helpers/botany.js";
 import { clamp, ground, pigment, slim, smooth, touch } from "./helpers/pigment.js";
 
 const TAU = Math.PI * 2;
-const finish = (w, h, img, options, { under = "", top = "", base = "#3c4a94" } = {}) => {
-  const p = paint(img, { quant: 17, ...options });
-  return { svg: plate(w, h, img.width / w, under, ground(img, base), slim(p.body), top), study: img, count: p.count };
+
+/** Paints a plant form by form from the back, each with the pulls its kind asks for. */
+const grow = (w, h, res, img, model, { seed, under = "", bed = "", plan, specks = 0, tones = [], ...how }) => {
+  const map = chart(model, img.width, img.height, res);
+  const brush = hand(img, map, { seed, ...how });
+  for (const f of map.order) (plan[f.kind] ?? plan.leaf)(brush, f);
+  anthers(brush, model, res);
+  dust(brush, img, specks, tones);
+  return { svg: plate(w, h, res, under, bed && ground(img, bed, { cell: 5, inset: 9 }), brush.work.svg()), study: img, count: brush.work.count };
+};
+/** Grit: round touches of the tip of a brush, few of them and no two the same size. */
+const dust = ({ r, put }, img, count, tones) => {
+  for (let i = 0; i < count; i++) {
+    const [x, y] = [r() * img.width, r() * img.height];
+    if (img.data[((y | 0) * img.width + (x | 0)) * 4 + 3] > 200) put([[x, y]], r.pick(tones), 1.5 + 3 * r() ** 3);
+  }
 };
 
 // ── poppies ───────────────────────────────────────────────────────────────
@@ -52,7 +65,7 @@ const leafTone = (seed, dry = 0.3) => {
   };
 };
 const leaf = (pts, width, seed, over = {}) =>
-  blade(pts, (t) => width * Math.sin(Math.PI * clamp(t * 0.93 + 0.06)) ** 0.8 * (1 - 0.25 * t), { seed, tone: leafTone(seed), teeth: 0.16, wave: 0.2, cup: 0.36, twist: (t) => over.turn * t * t, nu: 80, nv: 18, pen: { veins: 9, from: 0.06, to: 0.96, tones: ["#2c3a82", "#46549c", "#e9ebf4"] }, ...over });
+  blade(pts, (t) => width * Math.sin(Math.PI * clamp(t * 0.93 + 0.06)) ** 0.8 * (1 - 0.25 * t), { seed, tone: leafTone(seed), teeth: 0.16, wave: 0.2, cup: 0.36, twist: (t) => over.turn * t * t, nu: 80, nv: 18, ...over });
 
 /** Closed bud: overlapping sepals with a split showing the petals inside. */
 function bud(r, R, colours) {
@@ -107,7 +120,7 @@ function frond(r, pts, len, [dark, mid, pale, dry], fuzz, { pairs = 24, width = 
       const w0 = l * width * r.range(0.85, 1.2) + 2.5;
       parts.push(blade([[p.x, p.y, p.z], [p.x + ux * l * 0.45, p.y + uy * l * 0.45 + sag * l * 0.06, p.z + lift], [p.x + ux * l * 0.8 + d.x * l * 0.08, p.y + uy * l * 0.8 + sag * l * 0.24, p.z + lift * 0.8], [p.x + ux * l * 0.98 + d.x * l * 0.16, p.y + uy * l * 0.96 + sag * l * 0.5, p.z]], (u) => w0 * (1 - u) ** 0.62 * (0.42 + 0.62 * Math.abs(Math.sin(u * Math.PI * lobes)) ** 0.7) * Math.min(1, u * 9 + 0.25), {
         seed, nu: 40, nv: 8, cup: 0.3, wave: 0.22, waves: 3, twist: (u) => r.gauss() * 0.02 + s * 0.5 * u,
-        pen: { veins: 1, from: 0.05, to: 0.95, tones: ["#eceae6", "#2b377e", "#c9cfe8"] },
+        pen: { kind: "leaflet", lobes },
         tone: (u, q, n) => {
           let v = blend(body, pale, 0.7 * smooth(0.3, 1, Math.abs(q)) * smooth(-0.3, 0.3, n(u * 4, q * 2)));
           v = blend(v, dark, 0.6 * smooth(0.28, 0.04, Math.abs(Math.sin((u * lobes - Math.abs(q) * 0.5) * Math.PI))));
@@ -139,6 +152,18 @@ function pod(R) {
   return group(v);
 }
 
+/** Leaves out the dabs that never became a stroke: on work this thin they only fray the edge. */
+const dragged = (body) => body.replace(/<path stroke="[^"]+" stroke-width="([^"]+)" d="([^"]+)"\/>/g, (all, width, d) => {
+  if (d.includes("h0")) return all;
+  const long = d.split("M").slice(1).filter((s) => {
+    const v = s.match(/-?\d+/g).map(Number);
+    let sum = 0;
+    for (let i = 2; i + 1 < v.length; i += 2) sum += Math.hypot(v[i], v[i + 1]);
+    return sum > width * 1.5;
+  });
+  return long.length ? all.replace(d, `M${long.join("M")}`) : "";
+});
+
 /** The basket is all small work, so it is painted on its own larger canvas. */
 function car(model, warm, scale, [x, y, w, h]) {
   const res = 3;
@@ -149,16 +174,16 @@ function car(model, warm, scale, [x, y, w, h]) {
   });
   const img = pigment(near, { seed: 33, tones: [P.violet, "#4f8fa8", P.blush, P.ochre], amount: 0.26, scale: 60, crisp: 0.6, radius: 6, grain: 12 });
   const p = paint(img, {
-    quant: 17,
+    quant: 17, brush: true,
     layers: [
-      { w: 12, len: [2, 6], tol: 0, gap: 1, jitter: 9, bristles: 2 },
-      { w: 5, len: [2, 9], tol: 48, gap: 1.2, jitter: 11, bristles: 1 },
-      { w: 2.4, len: [3, 10], tol: 96, gap: 1.9, jitter: 8 },
+      { w: 13, len: [3, 6], tol: 0, gap: 0.62, jitter: 9, bristles: 2 },
+      { w: 6.5, len: [3, 9], tol: 62, gap: 0.9, jitter: 11 },
+      { w: 3, len: [4, 12], tol: 110, gap: 1.3, jitter: 9 },
     ],
-    accents: ACCENT.gold, accentRate: 0.16, accentMix: 0.34, sigma: 3, seed: 4, specks: 160, speckTones: [P.bone, P.navy],
+    accents: ACCENT.gold, accentRate: 0.16, accentMix: 0.34, sigma: 3, seed: 4, specks: 50, speckTones: [P.bone, P.navy],
   });
   const k = scale / res;
-  return `<g transform="translate(${x * scale} ${y * scale}) scale(${k.toFixed(4)})">${ground(img, "#4b3a52")}${slim(p.body)}</g>`;
+  return `<g transform="translate(${x * scale} ${y * scale}) scale(${k.toFixed(4)})">${ground(img, "#4b3a52")}${slim(dragged(p.body))}</g>`;
 }
 
 export default {
@@ -192,20 +217,33 @@ export default {
       place(petal({ R: 66, half: 1.2, cup: 0.18, curl: 0.5, ruffle: 0.1, seed: 81, colours: BLUSH[0] }), 24, 726, 130, 0.3, -0.4, 1.1),
       place(petal({ R: 60, half: 1.2, cup: 0.2, curl: 0.6, ruffle: 0.1, seed: 90, colours: BLUE[2] }), 548, 978, 130, -0.9, 0.3, 0.7),
     );
-    const lines = veins(model, r, res);
     const img = pigment(grade(expose(model, w, h, { res, env: 0.5, key: 0.86, dome: 1.15, rim: 0.5 }), { amount: 0.16, contrast: 1.16 }), {
       seed: 6, tones: [P.violet, P.blush, "#4f8fa8", P.cobalt], amount: 0.36, scale: 70, crisp: 0.7, radius: 7, grain: 12, lift: 5,
     });
-    return finish(w, h, img, {
-      layers: [
-        { w: 20, len: [2, 7], tol: 0, gap: 1.12, jitter: 10, bristles: 3 },
-        { w: 9, len: [3, 9], tol: 46, gap: 1.25, jitter: 12, bristles: 2 },
-        { w: 4.4, len: [3, 11], tol: 112, gap: 1.55, jitter: 11, bristles: 1 },
-        { w: 2.1, len: [4, 14], tol: 215, gap: 2.7, jitter: 8 },
-      ],
-      detail: (x, y) => 0.62 + 0.62 * Math.min(1, Math.hypot(x / res - 222, y / res - 212) / 110, Math.hypot(x / res - 446, y / res - 428) / 90, Math.hypot(x / res - 118, y / res - 588) / 70),
-      accents: ACCENT.bloom, accentRate: 0.2, accentMix: 0.36, sigma: 4, seed: 7, specks: 900, speckTones: [P.chalk, P.navy, P.ochre, P.violet],
-    }, { under: bristles(r, fuzz, res, ["#7d88bd", "#4a5596", "#a898ae", "#8f86b4"]), top: lines });
+    return grow(w, h, res, img, model, {
+      seed: 7, bed: "#2b3578", accents: ACCENT.bloom, accentRate: 0.2, accentMix: 0.4, specks: 80, tones: [P.chalk, P.navy, P.ochre, P.violet],
+      under: bristles(r, fuzz, res, ["#7d88bd", "#4a5596", "#a898ae", "#8f86b4"]),
+      plan: {
+        petal: (b, f) => petals(b, f, {
+          coats: [
+            { w: 24, len: [4, 7], gap: 0.75, tol: 34, turn: 140, streaks: 0.55, jitter: 10 },
+            { w: 12, len: [4, 9], gap: 0.9, tol: 78, turn: 125, streaks: 0.3, jitter: 12 },
+            { w: 6, len: [5, 12], gap: 1.3, tol: 170, turn: 130, jitter: 12, least: 3 },
+          ],
+          veins: 4, rim: [5, 10],
+        }),
+        leaf: (b, f) => leafage(b, f, {
+          coats: [
+            { w: 21, len: [7, 13], gap: 0.6, tol: 26, turn: 170, streaks: 0.9, jitter: 10 },
+            { w: 10, len: [8, 18], gap: 1.05, tol: 80, turn: 150, streaks: 0.3, jitter: 11 },
+            { w: 5, len: [10, 24], gap: 1.5, tol: 180, turn: 150, jitter: 10, least: 4 },
+          ],
+        }),
+        stem: (b, f) => stalk(b, f),
+        rib: (b, f) => b.coat(f, { w: 5, len: [4, 7], gap: 0.8, tol: 20, turn: 200, limit: 0.6 }),
+        turned: (b, f) => [16, 7].forEach((w, i) => b.coat(f, { w, len: [3, 6], gap: 0.6, tol: 14 + 36 * i, turn: 160, streaks: 0.6 })),
+      },
+    });
   },
   fern() {
     const [w, h, res] = [520, 760, 1.6];
@@ -225,36 +263,31 @@ export default {
       fiddle(r, [268, 764, 0], [432, 226, 20], 27, -1, teal, fuzz),
       fiddle(r, [260, 764, 110], [212, 486, 120], 21, 1, bone, fuzz),
     );
-    const lines = veins(model, r, res);
     const img = pigment(grade(expose(model, w, h, { res, env: 0.5, key: 1.05, dome: 1.3, rim: 0.5 }), { amount: 0.12, contrast: 1.12 }), {
       seed: 16, tones: [P.violet, "#4f8fa8", P.blush, P.cobalt], amount: 0.3, scale: 60, crisp: 0.7, radius: 6, grain: 10, lift: 4,
     });
-    return finish(w, h, img, {
-      layers: [
-        { w: 9, len: [2, 6], tol: 0, gap: 1.1, jitter: 11, bristles: 2 },
-        { w: 4.4, len: [3, 9], tol: 66, gap: 1.4, jitter: 12, bristles: 1 },
-        { w: 2.3, len: [3, 10], tol: 150, gap: 2.4, jitter: 8 },
-      ],
-      accents: ACCENT.bloom, accentRate: 0.2, accentMix: 0.36, sigma: 3, seed: 9, specks: 500, speckTones: [P.chalk, P.navy, P.ochre],
-    }, { under: bristles(r, fuzz, res, ["#7d88bd", "#4a5596", "#a898ae"]), top: lines });
+    return grow(w, h, res, img, model, {
+      seed: 9, punch: 0.13, accents: ACCENT.bloom, accentRate: 0.2, accentMix: 0.4, specks: 60, tones: [P.chalk, P.navy, P.ochre],
+      under: bristles(r, fuzz, res, ["#7d88bd", "#4a5596", "#a898ae"]),
+      plan: {
+        leaflet,
+        leaf: (b, f) => b.coat(f, { w: 9, len: [2, 4], gap: 0.7, tol: 16, turn: 170, streaks: 0.4, limit: 0.6 }),
+        stem: (b, f) => stalk(b, f, { long: [70, 180], tip: 0.2, patch: 24 }),
+      },
+    });
   },
   balloon() {
     const [w, h, res] = [400, 580, 1.5];
-    const { model, warm, cords, basket } = air();
+    const { model, silk, warm, cords, basket } = air();
     const lit = grade(expose(model, w, h, { res, env: 0.6, key: 0.95, dome: 1, rim: 0.7 }), { amount: 0.14, contrast: 1.12 });
     const img = pigment(touch(lit, res, warm), { seed: 31, tones: [P.violet, "#4f8fa8", P.blush, P.ochre], amount: 0.3, scale: 80, crisp: 0.6, radius: 6, grain: 12 });
-    return finish(w, h, img, {
-      layers: [
-        { w: 18, len: [2, 6], tol: 0, gap: 1.08, jitter: 9, bristles: 3 },
-        { w: 8, len: [2, 8], tol: 46, gap: 1.25, jitter: 11, bristles: 2 },
-        { w: 4, len: [2, 9], tol: 78, gap: 1.35, jitter: 10, bristles: 1 },
-        { w: 2.1, len: [3, 10], tol: 140, gap: 2.2, jitter: 7 },
-      ],
-      detail: (x, y) => (Math.abs(y / res - 212) < 44 ? 0.55 : 1.2),
-      accents: [...ACCENT.stone, P.ochre, P.cobalt], accentRate: 0.18, accentMix: 0.36, sigma: 3, seed: 12, specks: 700, speckTones: [P.bone, P.navy, P.ochre],
-    }, { base: "#4a4f86", top: cords(res) + car(basket, warm, res, [150, 432, 158, 148]) });
+    const map = chart(silk, img.width, img.height, res);
+    const brush = hand(img, map, { seed: 12, accents: [...ACCENT.stone, P.ochre, P.cobalt], accentRate: 0.18, accentMix: 0.36, punch: 0.1 });
+    embroider(brush, map.order[0]);
+    dust(brush, img, 60, [P.bone, P.navy, P.ochre]);
+    return { svg: plate(w, h, res, ground(img, "#4a4f86"), brush.work.svg(), cords(res), car(basket, warm, res, [150, 432, 158, 148])), study: img, count: brush.work.count };
   },
-  "swallow-up": () => swallow("up", finish),
-  "swallow-glide": () => swallow("glide", finish),
-  "swallow-down": () => swallow("down", finish),
+  "swallow-up": () => swallow("up"),
+  "swallow-glide": () => swallow("glide"),
+  "swallow-down": () => swallow("down"),
 };

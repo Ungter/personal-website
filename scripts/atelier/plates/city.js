@@ -1,20 +1,20 @@
 import { ACCENT, blend, P, plate, ramp } from "../palette.js";
 import { noise2, rng } from "../painter.js";
 import { material, over, sketch } from "../studio.js";
-import { accentField, alpha, ashlar, exposeRow, grit, kit, paintTile, recolour, trace } from "./city-kit.js";
+import { accentField, alpha, ashlar, css, dialed, exposeRow, follow, kit, paintTile, pulled, raise, recolour, rim, shade, trace } from "./city-kit.js";
 import clock from "./city-clock.js";
 
 const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
-const mats = (over = {}) => {
+const mats = (over = {}, plain = false) => {
   const map = ashlar(210, 7, 4);
   const stone = (color) => {
-    const m = material("stone", { color, map, bumpMap: map, bumpScale: 2.4 });
+    const m = material("stone", { color, ...(plain ? {} : { map }), bumpMap: map, bumpScale: plain ? 1 : 2.4 });
     m.userData.span = 210;
     return m;
   };
   const slate = ashlar(150, 5, 9);
-  const roof = material("stone", { color: 0x5662a0, map: slate, bumpMap: slate, bumpScale: 3, roughness: 0.6 });
+  const roof = material("stone", { color: 0x5662a0, ...(plain ? {} : { map: slate }), bumpMap: slate, bumpScale: plain ? 1.2 : 3, roughness: 0.6 });
   roof.userData.span = 150;
   return {
     wall: stone(0x7f8cc4), trim: stone(0xb4bfe8), roof, iron: material("iron", { roughness: 0.6 }), pot: stone(0x9a86a8), gold: material("gold"),
@@ -24,26 +24,67 @@ const mats = (over = {}) => {
 };
 const cold = { warm: 0xb9cbff, cold: 0x5f74d8, keyDir: [-0.92, 0.5, 0.3], env: 0.5, dome: 0.5, rim: 0.5, passes: 56 };
 
-/** A plume leaving a stack at (x, y), bending away on the wind. */
-const smoke = (g, r, x, y, len, tone, dir = 1) => {
+/** A plume leaving a stack at (x, y): long pulls that swell as they bend away on the wind, broad and quiet first. */
+const plume = (r, x, y, len, tones, dir = 1) => {
   const n = noise2((x * 7) | 0);
-  for (let k = 0; k < 26; k++) {
-    let [px, py] = [x + r.gauss() * 2, y];
-    const [ph, reach] = [r.gauss(), len * r.range(0.5, 1)];
-    g.strokeStyle = r.pick(tone);
-    for (let s = 0; s < reach; s += 5) {
-      const t = s / len;
-      const [qx, qy] = [px + dir * (2 + t * 6) + n(s / 40, 3) * 4 + ph * t * 4, py - 4.4 * (1 - t * 0.6) + n(s / 34, ph * 0.4 + 9) * 4];
-      g.globalAlpha = 0.42 * (1 - t) ** 1.3;
-      g.lineWidth = 2 + t * 13;
-      g.beginPath();
-      g.moveTo(px, py);
-      g.lineTo(qx, qy);
-      g.stroke();
-      [px, py] = [qx, qy];
-    }
+  const spine = [];
+  for (let [px, py, s] = [x, y, 0]; s <= len; s += 5) {
+    const t = s / len;
+    spine.push([px, py]);
+    [px, py] = [px + dir * (2 + t * 6) + n(s / 40, 3) * 3, py - 4.4 * (1 - t * 0.6) + n(s / 34, 9) * 3];
   }
-  g.globalAlpha = 1;
+  const list = [];
+  const last = spine.length - 1;
+  for (const [count, from, to, lw, a] of [[7, 0, 0.75, [10, 17], 0.24], [12, 0, 0.9, [4, 9], 0.34], [9, 0.05, 0.9, [1.5, 3.5], 0.55]])
+    for (let i = 0; i < count; i++) {
+      const start = Math.round(r.range(from, to) ** 1.5 * last);
+      const stop = Math.min(last, start + Math.max(4, Math.round(last * r.range(0.16, 0.4))));
+      const [lane, lead] = [r.gauss(), r.gauss() * 0.5];
+      const pts = spine.slice(start, stop + 1).filter((_, k, l) => k % 3 === 0 || k === l.length - 1).map(([px, py], k, l) => { const t = (start + (k / l.length) * (stop - start)) / last; const off = (lane + lead * (k / l.length)) * (2 + t * 24); return [px + off * 0.5, py + off]; });
+      list.push([r.pick(tones), r.range(...lw) * (0.55 + (start / last) * 0.9) * Math.min(1, len / 160 + 0.25), pts, a * r.range(0.8, 1.2)]);
+    }
+  return list;
+};
+/** Spots of a mask that touch within `gap` px, as boxes in tile units. */
+const spots = (f, W, H, pad, level, gap = 2) => {
+  const near = new Uint8Array(f.length);
+  for (let y = gap; y < H - gap; y++) for (let x = gap; x < W - gap; x++) if (f[y * W + x] > level) for (let v = -gap; v <= gap; v++) for (let u = -gap; u <= gap; u++) near[(y + v) * W + x + u] = 1;
+  const out = [];
+  for (let s = 0; s < near.length; s++) {
+    if (near[s] !== 1) continue;
+    const [stack, b] = [[s], { x0: 1e9, y0: 1e9, x1: 0, y1: 0, n: 0 }];
+    near[s] = 2;
+    while (stack.length) {
+      const i = stack.pop();
+      const [x, y] = [i % W, (i / W) | 0];
+      if (f[i] > level) Object.assign(b, { x0: Math.min(b.x0, x), y0: Math.min(b.y0, y), x1: Math.max(b.x1, x + 1), y1: Math.max(b.y1, y + 1), n: b.n + 1 });
+      for (const j of [i - 1, i + 1, i - W, i + W]) if (near[j] === 1) { near[j] = 2; stack.push(j); }
+    }
+    const mid = (b.x0 + b.x1) / 2 - pad;
+    if (mid >= 0 && mid < W - pad * 2) out.push({ x: mid, y0: b.y0, y1: b.y1, w: b.x1 - b.x0, h: b.y1 - b.y0, n: b.n });
+  }
+  return out;
+};
+/** A lit rose: petals flicked out from the middle. */
+const rose = (r, { x, y0, y1, w, h }, [body, light], bar) => Array.from({ length: 8 }, (_, i) => {
+  const at = (a, k) => [x + (Math.cos(a) * w * k) / 2, (y0 + y1) / 2 + (Math.sin(a) * h * k) / 2];
+  const a = (i / 8) * Math.PI * 2 + r.gauss() * 0.1;
+  return [[r.pick([body, body, light]), w * r.range(0.26, 0.34), [at(a, 1), at(a + 0.05, 0.2)]], [bar, 1.5, [at(a + 0.39, 0.16), at(a + 0.39, 1.06)]]];
+}).flat();
+/** A lit window: a loaded dab down the pane, met by a short one from the sill. `bar` is the tone of its glazing bars. */
+const pane = (r, { x, y0, y1, w, h }, [body, light], bar) => {
+  const list = [];
+  const n = Math.max(1, Math.round(w / 15));
+  for (let i = 0; i < n; i++) {
+    const [cx, q] = [x - w / 2 + (w * (i + 0.5)) / n, w / n];
+    const s = r.gauss() * q * 0.1;
+    list.push([body, q * r.range(0.95, 1.1), [[cx + s, y1 - h * 0.02], [cx - s, y0 + h * 0.1]]]);
+    list.push([r() < 0.4 ? light : body, q * r.range(0.9, 1.05), [[cx - s, y0 + h * 0.2], [cx + s, y1 + h * 0.06]]]);
+    if (h > 13) list.push([light, q * r.range(0.4, 0.62), [[cx + r.gauss() * q * 0.25, y0 + h * 0.3], [cx + r.gauss() * q * 0.25, y1 - h * 0.06]]]);
+  }
+  if (h > 30) for (let i = 0; i < 4; i++) { const u = x + r.range(-0.36, 0.36) * w; list.push([i % 2 ? light : "#a26d26", w * r.range(0.07, 0.14), [[u, y0 + h * r.range(0.15, 0.4)], [u + r.gauss() * 1.5, y0 + h * r.range(0.7, 1)]]]); }
+  if (bar && w > 6 && h > 8) list.push([bar, r.range(1.2, 2), [[x + r.gauss() * 0.6, y0 - 1], [x + r.gauss() * 0.6, y1 + 2]]], [bar, r.range(1.2, 1.8), [[x - w * 0.55, y0 + h * 0.45 + r.gauss() * 0.6], [x + w * 0.6, y0 + h * 0.45 + r.gauss() * 0.6]]]);
+  return list;
 };
 /** Draw on a pad that repeats every `w` px. */
 const wrapped = (W, h, w, pad, draw) =>
@@ -110,8 +151,8 @@ export default {
       const c = air(x, y);
       study.data.set([...c, 255], i);
     }
-    const base = paintTile(study, PP, { layers: [{ w: 62, len: [3, 7], tol: 0, gap: 0.7, jitter: 9, bristles: 6 }, { w: 24, len: [4, 10], tol: 30, gap: 1.15, jitter: 11, bristles: 2 }], accents: [P.violet, P.blush, P.cobalt, P.periwinkle, P.teal], accentRate: 0.3, accentMix: 0.4, seed: 5, flow: (x, y) => cloud(x, y) * 0.9, flowWeight: 1.4, quant: 9 });
-    parts.push(`<mask id="cfm"><rect width="${PW}" height="${H}" fill="url(#cfg)"/></mask><g mask="url(#cfm)">${base.body}</g>`);
+    const base = paintTile(study, PP, { brush: true, layers: [{ w: 68, len: [4, 8], tol: 0, gap: 0.6, jitter: 5, bristles: 5 }, { w: 25, len: [5, 13], tol: 24, gap: 0.98, jitter: 8, bristles: 2 }], accents: [P.violet, P.blush, P.cobalt, P.periwinkle, P.teal], accentRate: 0.26, accentMix: 0.3, seed: 5, flow: (x, y) => cloud(x, y) * 0.9, flowWeight: 1.4, quant: 9 });
+    parts.push(`<mask id="cfm"><rect width="${PW}" height="${H}" fill="url(#cfg)"/></mask><g mask="url(#cfm)">${base.body}</g><mask id="cfn"><rect width="${PW}" height="${H}" fill="url(#cfd)"/></mask><g mask="url(#cfn)">`);
     count += base.count;
     for (const [i, L] of layers.entries()) {
       const r = rng(L.seed);
@@ -130,26 +171,48 @@ export default {
         return [...k, c[3]];
       });
       study = over(study, img);
-      const p = paintTile(img, PP, {
-        layers: [{ w: 20, len: [2, 6], tol: 0, gap: 1.12, jitter: 5, bristles: 3 }, { w: 9, len: [2, 8], tol: i === 0 ? 80 : 50, gap: 1.7, jitter: 9, bristles: 1 }],
+      // what the mist and the next row cover is not worth painting
+      const seen = new ImageData(img.data.slice(), W, H);
+      for (let y = Math.round(H * 0.64); y < H; y++) for (let x = 0; x < W; x++) if (y / H > 0.75 + i * 0.05 + fleck(x, 0) * 0.16) seen.data[(y * W + x) * 4 + 3] = 0;
+      const p = paintTile(seen, PP, {
+        brush: true, layers: [{ w: 22, len: [2, 4], tol: 0, gap: 0.84, jitter: 7, bristles: 2 }, { w: 9, len: [3, 9], tol: i === 0 ? 100 : 78, gap: 1.5, jitter: 9, bristles: 1 }], edge: 0.36,
         accents: [P.violet, P.cobalt, P.teal, P.periwinkle, P.blush], accentRate: 0.24, accentMix: 0.24, seed: 7 + i, sigma: 4, flow: (x, y) => Math.PI / 2 + fleck(x, y) * 1.6, flowWeight: 0.4, detail: (x, y) => (y > H * 0.7 ? 2.6 : 1), quant: 12,
       });
       count += p.count;
       parts.push(
         `<linearGradient id="cf${i}" x1="0" y1="0" x2="0" y2="${H}" gradientUnits="userSpaceOnUse"><stop offset=".2" stop-color="${L.top}"/><stop offset=".62" stop-color="${L.body}"/><stop offset=".84" stop-color="${L.foot}" stop-opacity="0"/></linearGradient>`,
         `<path fill="url(#cf${i})" d="${trace(alpha(img), W, H * 0.84, 120, { dx: -PP, eps: 0.8 })}"/>`,
-        `<mask id="cn${i}"><rect width="${PW}" height="${H}" fill="url(#cfd)"/></mask><g mask="url(#cn${i})">${p.body}</g>`,
+        p.body,
       );
-      {
-        if (i) parts.push(`<path fill="${i === 2 ? "#c8922e" : "#a98a78"}" opacity=".9" d="${trace(lamps, W, Math.round(H * 0.68), 0.5, { dx: -PP, min: 8 })}"/>`);
-        parts.push(`<path fill="${["#24388f", "#101a58", "#070c2c"][i]}" opacity=".8" d="${trace(accentField(img, 6, -1, 0.7), W, Math.round(H * 0.7), 12, { dx: -PP, min: 14, eps: 0.9 })}"/>`);
-        parts.push(`<path fill="${["#6f83d6", "#6478cf", "#5b70cc"][i]}" opacity=".8" d="${trace(accentField(img, 6, 1, 0.7), W, Math.round(H * 0.72), 18, { dx: -PP, min: 13, eps: 0.9 })}"/>`);
+      const pen = rng(60 + i);
+      const lit = K.dials[0];
+      const line = (sign, level, tone, over) => follow(img, PP, accentField(img, 6, sign, 0.7), level, tone, { bottom: H * 0.72, thick: [1.5, 6], square: (y) => (y > H * 0.5 ? 0.4 : 0.1), ...over }).map((q) => [...q, 0.85]);
+      parts.push(
+        pulled(K.spires.flatMap((q) => raise(img, PP, res, q, pen, { rows: [[0, 3, 0.55], [0.35, 2, 0.5]], tune: (c, u) => (c[0] > c[2] + 10 ? null : shade(c, (u < 0 ? 12 : -6) + pen.gauss() * 6)) })), PW),
+        pulled(line(-1, 14, ["#24388f", "#101a58", "#070c2c"][i], { seed: 2 + i, min: 34, slender: 2, long: [24, 110], floor: 0.44 }), PW, 400),
+        pulled(line(1, 19, ["#6f83d6", "#6478cf", "#5b70cc"][i], { seed: 12 + i, min: 24, slender: 1.6, long: [24, 130], floor: 0.42 }), PW, 400),
+      );
+      if (i) parts.push(pulled(spots(lamps, W, Math.round(H * 0.72), PP, 0.5).filter((q) => q.n > 9 && !(lit && Math.hypot(q.x / res - lit.x, (q.y0 + q.y1) / 2 / res - lit.y) < lit.R * 1.3)).flatMap((q) => pane(pen, q, ...(i === 2 ? [["#c08a30", "#e0b45e"], "#33305e"] : [["#a98a78", "#c8a890"]]))), PW));
+      if (lit) parts.push(pulled(dialed(lit, res, pen, ["#8d7486", "#b0937f", "#d0b49c", "#26347c"]), PW));
+      // breath of the river: long thin veils over the feet of this row, so that each melts into the next
+      const veils = [];
+      for (let q = 0; q < 32 + i * 14; q++) {
+        const [x, y, long] = [pen() * PW, H * (0.58 + i * 0.055 + pen() ** 1.2 * 0.2), pen.range(110, 420)];
+        const [tilt, sway, c] = [pen.gauss() * 7, pen.gauss() * 9, blend(air(x + PP, y), pen.pick(["#c9b4cc", "#8f9be0", "#dcb9bd", L.body]), pen.range(0.1, 0.5))];
+        veils.push([css(c, 9), pen.range(5, 26), [[x, y], [x + long * 0.33, y + sway], [x + long * 0.68, y + sway * 0.4 + tilt], [x + long, y + tilt]], pen.range(0.16, 0.42)]);
       }
-      const gr = rng(60 + i);
-      parts.push(grit(gr, PW, H, 15000, ["#c9b4cc", "#8f9be0", "#dcb9bd", "#5a6cc8"], (x, y) => sm(0.5 + i * 0.03, 0.74, y / H) * (1 - sm(0.8, 0.95, y / H)) * 0.3, [1, 1.5, 2]), grit(gr, PW, H, 15000, [L.top, L.body], (x, y) => sm(0.5, 0.66, y / H) * (1 - sm(0.7, 0.84, y / H)) * 0.4, [1, 1.5, 1.5, 2, 2.5]));
+      parts.push(pulled(veils, PW));
     }
-    const head = `<linearGradient id="cfg" x1="0" y1="0" x2="0" y2="1"><stop offset=".44" stop-color="#000"/><stop offset=".62" stop-color="#999"/><stop offset=".76" stop-color="#fff"/></linearGradient><linearGradient id="cfd" x1="0" y1="0" x2="0" y2="1"><stop offset=".6" stop-color="#fff"/><stop offset=".9" stop-color="#000"/></linearGradient><linearGradient id="cfb" x1="0" y1="0" x2="0" y2="1"><stop offset=".8" stop-color="#111a55" stop-opacity="0"/><stop offset=".985" stop-color="#111a55"/></linearGradient>`;
-    return { svg: plate(w, h, res, head, ...parts, `<rect width="${PW}" height="${H}" fill="url(#cfb)"/>`), study, count };
+    // currents drawn along the bank and the water, light over dark and dark over light
+    const pen = rng(8);
+    const currents = Array.from({ length: 200 }, () => {
+      const [x, y, long] = [pen() * PW, H * pen.range(0.72, 0.965), pen.range(60, 320)];
+      const c = shade(blend(air(x + PP, y + pen.gauss() * H * 0.045), pen.pick([P.violet, P.blush, P.cobalt, P.periwinkle]), pen.range(0, 0.22)), pen.gauss() * 12);
+      const [tilt, sway] = [pen.gauss() * 6 + cloud(x + PP, y) * long * 0.2, pen.gauss() * 6];
+      return [css(c, 9), pen.range(2, 13), [[x, y], [x + long * 0.35, y + sway], [x + long * 0.7, y + sway * 0.4 + tilt * 0.8], [x + long, y + tilt]], pen.range(0.45, 0.85)];
+    });
+    const head = `<linearGradient id="cfg" x1="0" y1="0" x2="0" y2="1"><stop offset=".44" stop-color="#000"/><stop offset=".62" stop-color="#999"/><stop offset=".76" stop-color="#fff"/></linearGradient><linearGradient id="cfd" x1="0" y1="0" x2="0" y2="1"><stop offset=".62" stop-color="#fff"/><stop offset=".86" stop-color="#000"/></linearGradient><linearGradient id="cfb" x1="0" y1="0" x2="0" y2="1"><stop offset=".8" stop-color="#111a55" stop-opacity="0"/><stop offset=".985" stop-color="#111a55"/></linearGradient>`;
+    return { svg: plate(w, h, res, head, ...parts, `</g>${pulled(currents, PW)}<rect width="${PW}" height="${H}" fill="url(#cfb)"/>`), study, count };
   },
 
   "city-near"() {
@@ -193,40 +256,42 @@ export default {
       g.fillStyle = P.void;
       g.fillRect(0, H * 0.968, PW + 1, H);
     });
-    const fog = wrapped(W, H, PW, PP, (g) => {
-      const q = rng(14);
-      const tones = ["#2a3a8c", "#5768b8", "#8c9ae6", "#6a5fa8", "#a99ac0"];
-      for (const [x, y, len] of [[1640, 116, 230], [1694, 150, 200], [596, 280, 110], [1440, 292, 120], [2836, 296, 130], [838, 330, 90], [2260, 262, 110], [3066, 330, 90]]) smoke(g, q, x * res, y * res, len * res, tones);
-    });
-    // smoke only shows where it is dense enough to hold paint
-    for (let i = 3; i < fog.data.length; i += 4) {
-      const [x, y] = [((i >> 2) % W), Math.floor((i >> 2) / W)];
-      fog.data[i] = fog.data[i] > 66 + 260 * Math.max(-0.12, tile((a, b) => n.fbm(a / 46, b / 15, 3))(x, y)) ? 255 : 0;
-    }
-    const back = paintTile(fog, PP, { layers: [{ w: 9, len: [3, 9], tol: 0, gap: 0.8, jitter: 9, bristles: 3 }, { w: 3, len: [3, 10], tol: 20, gap: 1.6, jitter: 10 }], accents: [P.violet, P.blush, P.teal], accentRate: 0.3, seed: 4, sigma: 8, quant: 12 });
+    const air = rng(14);
+    const smoke = [[1640, 116, 230], [1694, 150, 200], [596, 280, 110], [1440, 292, 120], [2836, 296, 130], [838, 330, 90], [2260, 262, 110], [3066, 330, 90]].flatMap(([x, y, len]) => plume(air, x * res, y * res, len * res, ["#5768b8", "#8c9ae6", "#6a5fa8", "#a99ac0", "#7f8bd4"]));
     const img = over(lit, veg);
-    const p = paintTile(img, PP, {
-      layers: [{ w: 30, len: [2, 5], tol: 0, gap: 0.95, jitter: 7, bristles: 4 }, { w: 10, len: [2, 7], tol: 38, gap: 1.35, jitter: 10, bristles: 1 }, { w: 4.5, len: [2, 7], tol: 66, gap: 1.5, jitter: 9 }],
-      accents: ACCENT.night, accentRate: 0.28, accentMix: 0.42, seed: 3, sigma: 4, flow: (x, y) => Math.PI / 2 + tint(x, y) * 1.3, flowWeight: 0.35, detail: (x, y) => (y > H * 0.86 ? 2.4 : 1), quant: 12,
-      specks: 1600, speckTones: [P.periwinkle, P.slate, P.ochre, P.void],
+    // lamps are set by hand afterwards; the coats see only the dark they hang in
+    const dark = new ImageData(img.data.slice(), W, H);
+    for (let i = 0; i < dark.data.length; i += 4) if (img.data[i] > img.data[i + 2] + 8) dark.data.set([20, 28, 74], i);
+    const p = paintTile(dark, PP, {
+      brush: true, layers: [{ w: 26, len: [2, 5], tol: 0, gap: 0.8, jitter: 8, bristles: 3 }, { w: 11, len: [3, 7], tol: 50, gap: 1.05, jitter: 11, bristles: 2 }, { w: 5.5, len: [3, 8], tol: 92, gap: 1.55, jitter: 9, bristles: 1 }], edge: 0.34,
+      accents: ACCENT.night, accentRate: 0.28, accentMix: 0.42, seed: 3, sigma: 3.4, flow: (x, y) => Math.PI / 2 + tint(x, y) * 1.3, flowWeight: 0.35, detail: (x, y) => (y > H * 0.86 ? 2.4 : 1), quant: 12,
     });
+    const pen = rng(31);
+    const roofs = K.spires.flatMap((s) => raise(img, PP, res, s, pen, { tune: (c, u) => (c[0] > c[2] + 10 ? null : shade(blend(c, pen.pick([P.violet, P.navy, P.teal]), pen.range(0, 0.2)), (u < -0.2 ? 14 : -4) + pen.gauss() * 9)) }));
     const glow = new Float32Array(W * H);
     for (let i = 0; i < glow.length; i++) glow[i] = img.data[i * 4 + 3] > 100 ? img.data[i * 4] - img.data[i * 4 + 2] : -99;
+    const dial = K.dials[0];
+    const windows = spots(glow, W, H * 0.95, PP, 30).filter((b) => b.n > 9 && Math.hypot(b.x / res - dial.x, (b.y0 + b.y1) / 2 / res - dial.y) > dial.R * 1.3).flatMap((b) => {
+      const dusk = sm(0.72, 0.95, b.y1 / H);
+      return (b.w > 20 && b.h < b.w * 1.4 ? rose : pane)(pen, b, [pen.pick(["#d0922f", "#dba541", "#c8892c"]), "#f0c766"].map((c) => css(blend(c, "#3a2430", dusk * 0.6), 6)), "#120e22");
+    });
     // lights that are not lamps
     const cool = accentField(img, 7, 1, 0.9);
     for (let i = 0; i < cool.length; i++) cool[i] = glow[i] > 4 ? -99 : cool[i] * (1.05 - 0.5 * sm(0.35, 0.95, i / W / H) + 0.6 * soot(i % W, (i / W) | 0));
+    const line = (f, level, tone, over) => pulled(follow(img, PP, f, level, tone, { bottom: H * 0.92, square: (y) => (y > H * 0.5 ? 0.4 : 0.1), ...over }), PW, 400);
     const body = [
-      `<g opacity=".62">${back.body}</g>`,
+      pulled(smoke, PW),
       `<path fill="#090e2b" d="${trace(alpha(img), W, H, 120, { dx: -PP })}"/>`,
       p.body,
-      `<path fill="#a8691f" d="${trace(glow, W, H * 0.93, 30, { dx: -PP, min: 6 })}"/>`,
-      `<path fill="#d9a53c" d="${trace(glow, W, H * 0.93, 88, { dx: -PP, min: 5 })}"/>`,
-      `<path fill="#04061a" opacity=".85" d="${trace(accentField(img, 7, -1, 1), W, H * 0.92, 10, { dx: -PP, min: 16, eps: 0.9 })}"/>`,
-      `<path fill="#3a51ae" opacity=".8" d="${trace(cool, W, H * 0.92, 11, { dx: -PP, min: 22, eps: 0.95 })}"/>`,
-      `<path fill="#7d93e6" opacity=".9" d="${trace(cool, W, H * 0.92, 28, { dx: -PP, min: 9, eps: 0.8 })}"/>`,
-      `<path fill="#dfe6fa" d="${trace(cool, W, H * 0.9, 58, { dx: -PP, min: 5 })}"/>`,
+      pulled(roofs, PW),
+      line(accentField(img, 7, -1, 1), 15, "#050719", { seed: 2, min: 40, slender: 2.4, long: [24, 110], thick: [2, 7], floor: 0.44 }),
+      `<path fill="#8f5a20" d="${trace(glow, W, H * 0.93, 30, { dx: -PP, min: 6 })}"/>`,
+      pulled([...windows, ...dialed(dial, res, pen, ["#a26d26", "#dba541", "#f4d684", "#0b0a1c"])], PW),
+      line(cool, 17, "#3a51ae", { seed: 3, min: 40, slender: 2.4, long: [24, 110], thick: [2, 7], floor: 0.44 }),
+      line(cool, 36, "#8095e6", { seed: 4, min: 14, long: [30, 150], floor: 0.42, thick: [1.5, 6], load: 0.88 }),
+      line(cool, 66, "#dfe6fa", { seed: 5, min: 9, long: [30, 120], floor: 0.42, mix: 0.16, thick: [1.5, 4.5], load: 0.8 }),
     ];
-    return { svg: plate(w, h, res, ...body, `<linearGradient id="cng" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#070a1e" stop-opacity="0"/><stop offset=".6" stop-color="#070a1e" stop-opacity=".72"/><stop offset=".96" stop-color="#070a1e"/></linearGradient><path fill="url(#cng)" d="M0 ${H * 0.78}h${PW}V${H}H0z"/>`), study: over(fog, img), count: p.count + back.count };
+    return { svg: plate(w, h, res, ...body, `<linearGradient id="cng" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#070a1e" stop-opacity="0"/><stop offset=".6" stop-color="#070a1e" stop-opacity=".72"/><stop offset=".96" stop-color="#070a1e"/></linearGradient><path fill="url(#cng)" d="M0 ${H * 0.78}h${PW}V${H}H0z"/>`), study: img, count: p.count };
   },
 
   "city-etch"() {
@@ -236,6 +301,10 @@ export default {
     const tile = (f) => (x, y) => { const X = (((x - PP) % PW) + PW) % PW; const t = X / PW; return f(X, y) * (1 - t) + f(X - PW, y) * t; };
     const wash = tile((x, y) => n.fbm(x / 170, y / 90, 4));
     const over2 = { lit: material("ink", { color: 0x3a4a86 }), dark: material("ink", { color: 0x2c3a74 }), glass: material("glow", { emissive: 0xaebbe0, emissiveIntensity: 0.6 }), face: material("glow", { emissive: 0xffffff }), gold: material("stone") };
+    // courses of stone would only clutter lines this fine: the walls stay plain, a little darker to make up for the joints
+    const quiet = mats({}, true);
+    for (const m of [quiet.wall, quiet.trim, quiet.pot, quiet.roof]) m.color.multiplyScalar(0.78);
+    Object.assign(over2, { wall: quiet.wall, trim: quiet.trim, pot: quiet.pot, roof: quiet.roof });
     const rows = [
       { seed: 8, tone: [[0, "#6d7fa8"], [0.3, "#90a3c4"], [0.6, "#b3c0d6"], [1, "#d3dae8"]], ink: "#4a5c98", make: (K, r) => {
         const out = [K.steeple(300, h, 48, 30), K.steeple(980, h, 40, 60), K.domed(1240, h, 190, 60), K.steeple(1860, h, 52, 24, { clock: true }), K.steeple(2440, h, 42, 56), K.bridge(1990, 2380, h, 110), K.stack(700, h, 8, 96), K.stack(734, h, 7, 120)];
@@ -254,7 +323,8 @@ export default {
     let count = 0;
     for (const [i, L] of rows.entries()) {
       const r = rng(L.seed);
-      const img = exposeRow(L.make(kit(mats(over2), r), r), w, h, { pad, res, bays: 6, passes: 56, warm: 0xffffff, cold: 0xdfe6ff, keyDir: [-0.7, 0.6, 0.6], key: 0.9, dome: 1.1, rim: 0.2, env: 0.5 });
+      const K = kit(mats(over2), r);
+      const img = exposeRow(L.make(K, r), w, h, { pad, res, bays: 6, passes: 56, warm: 0xffffff, cold: 0xdfe6ff, keyDir: [-0.7, 0.6, 0.6], key: 0.9, dome: 1.1, rim: 0.2, env: 0.5 });
       const tone = ramp(L.tone);
       recolour(img, (l, x, y, c) => {
         let k = tone(Math.max(0, Math.min(1, l * 1.25 + wash(x, y) * 0.3 - 0.1)));
@@ -263,16 +333,26 @@ export default {
       });
       study = over(study, img);
       const p = paintTile(img, PP, {
-        layers: [{ w: 24, len: [2, 5], tol: 0, gap: 0.95, jitter: 6, bristles: 4 }, { w: 9, len: [2, 7], tol: 46, gap: 1.6, jitter: 8, bristles: 1 }],
+        brush: true, layers: [{ w: 21, len: [2, 6], tol: 0, gap: 0.78, jitter: 7, bristles: 2 }, { w: 8, len: [3, 8], tol: 56, gap: 1.35, jitter: 8, bristles: 1 }], edge: 0.36,
         accents: [P.periwinkle, P.blush, "#b7a9cc", "#9fc0cc", P.chalk], accentRate: 0.2, accentMix: 0.35, seed: 4 + i, sigma: 3, flow: (x, y) => Math.PI / 2 + wash(x, y) * 1.4, flowWeight: 0.4, detail: (x, y) => (y > H * 0.7 ? 2.4 : 1), quant: 12,
       });
       count += p.count;
-      const gr = rng(90 + i);
-      // the foot is eaten away by grit punched through the mask
-      const holes = grit(gr, PW, H, 26000, ["#000"], (x, y) => sm(0.4, 0.9, y / H + wash(x + PP, y) * 0.3) * 0.5, [1.5, 2, 3, 4, 5]);
+      const pen = rng(90 + i);
+      // the foot is dragged away with a dry brush: flicks of nothing, up into the wash
+      const gone = [];
+      for (let q = 0; q < 420; q++) {
+        const [x, d] = [pen() * PW, pen() ** 0.7];
+        const y = H * (0.5 + 0.52 * d + wash(x + PP, H * 0.8) * 0.16);
+        gone.push(["#000000", pen.range(2, 5 + d * 9), [[x, y + pen.range(10, 34)], [x + pen.gauss() * 4, y], [x + pen.gauss() * 7, y - pen.range(14, 50)]], pen() < 0.6 ? 1 : 0.5]);
+      }
+      const ink = (f, level, tone, a, over) => follow(img, PP, f, level, tone, { bottom: H * 0.92, mix: 0.2, square: (y) => (y > H * 0.5 ? 0.5 : 0.1), ...over }).map((q) => [...q, a]);
       parts.push(
-        `<mask id="ce${i}"><rect width="${PW}" height="${H}" fill="url(#ceg)"/>${holes}</mask><g mask="url(#ce${i})"><path fill="${i ? "#e6e8f0" : "#94a5cf"}" stroke="${L.ink}" stroke-width="1.2" stroke-opacity=".75" d="${trace(alpha(img), W, H + 0, 120, { dx: -PP })}"/>${p.body}<path fill="${L.ink}" opacity="${i ? 0.62 : 0.5}" d="${trace(accentField(img, 7, -1, 0.7), W, H * 0.9, i ? 15 : 13, { dx: -PP, min: 11, eps: 0.85 })}"/><path fill="#fffdf6" opacity=".8" d="${trace(accentField(img, 7, 1, 0.7), W, H * 0.9, 13, { dx: -PP, min: 10 })}"/></g>`,
-        grit(gr, PW, H, 9000, i ? ["#ffffff", "#f3f1ea", "#a9b5d6"] : ["#8fa0cc", "#b7c2de"], (x, y) => sm(0.55, 0.7, y / H) * (1 - sm(0.72, 0.99, y / H)) * 0.4, [1, 1.5, 2, 2.5]),
+        `<mask id="ce${i}"><rect width="${PW}" height="${H}" fill="url(#ceg)"/>${pulled(gone, PW)}</mask><g mask="url(#ce${i})"><path fill="${i ? "#e6e8f0" : "#94a5cf"}" d="${trace(alpha(img), W, H, 120, { dx: -PP })}"/>${p.body}`,
+        pulled(ink(accentField(img, 7, 1, 0.7), 14, "#fffdf6", 0.85, { seed: 40 + i, min: 24, slender: 2.2, long: [24, 130], thick: [1.5, 3.6], floor: 0.44 }), PW, 400),
+        pulled(ink(accentField(img, 5, -1, 0.6), i ? 14 : 13, L.ink, i ? 0.62 : 0.52, { seed: 50 + i, min: 12, slender: 2, long: [24, 130], thick: [1, 3.5], floor: 0.42, mix: 0.3 }), PW, 400),
+        pulled(ink(rim(img), 70, L.ink, 0.72, { seed: 60 + i, min: 5, long: [30, 170], thick: [1, 2.5], floor: 0.5, load: 0.75 }), PW, 400),
+        K.dials.length ? pulled(dialed(K.dials[0], res, pen, ["#d5dbe8", "#eef0f4", "#ffffff", "#6674aa"]), PW) : "",
+        `</g>`,
       );
     }
     const head = `<linearGradient id="ceg" x1="0" y1="0" x2="0" y2="1"><stop offset=".55" stop-color="#fff"/><stop offset=".8" stop-color="#999"/><stop offset=".98" stop-color="#000"/></linearGradient>`;

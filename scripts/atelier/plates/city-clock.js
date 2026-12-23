@@ -2,7 +2,8 @@
 import { ACCENT, blend, P, plate, ramp } from "../palette.js";
 import { noise2, paint as brush, rng } from "../painter.js";
 import { acanthus, ball, box, expose, grade, group, lathe, lathe3z, material, over, plate3, ring, rod, THREE, tube, volute } from "../studio.js";
-import { accentField, alpha, arch, archLine, bake, bead, exposeRow, flat, grit, luma, mesh, paintTile, recolour, slab, slim, trace } from "./city-kit.js";
+import { kept as trimmed } from "./smith.js";
+import { accentField, alpha, arch, archLine, bake, bead, exposeRow, flat, follow, grit, luma, mesh, paintTile, pulled, recolour, slab, slim, trace } from "./city-kit.js";
 
 const paint = (img, options) => {
   const p = brush(img, options);
@@ -246,12 +247,12 @@ const thin = (pts, eps) => {
  * Every stone, slate and pane that shows its face gets its own touch or two of a
  * square brush, in the colour the study has there. `taken` marks what they cover.
  */
-const touches = (img, faces, res, r) => {
+const touches = (img, faces, res, r, loose = 52) => {
   const [list, taken] = [[], new Uint8Array(img.width * img.height)];
   for (const [fx, fy, fw, fh, kind] of faces) {
     const [x, y, w, h] = [fx * res, fy * res, fw * res, fh * res];
     const seen = patch(img, x + w * 0.2, y + h * 0.22, x + w * 0.8, y + h * 0.78);
-    if (!seen || seen.off > (kind === "pane" ? 90 : 52)) continue;
+    if (!seen || seen.off > (kind === "pane" ? 90 : loose)) continue;
     const down = kind ? true : w < h * 1.15;
     const [along, across] = down ? [h, w] : [w, h];
     const n = kind === "slate" || across < 15 ? 1 : 2;
@@ -743,9 +744,64 @@ export default {
     const src = img.data.slice();
     const blendW = 70;
     for (let y = 0; y < H; y++) for (let i = -PP; i < blendW; i++) { const t = i < 0 ? 0 : i / blendW; const [a, b] = [(y * W + PP + i) * 4, (y * W + PP + PW + i) * 4]; for (let c = 0; c < 4; c++) { const v = PP + PW + i < W ? src[b + c] * (1 - t) + src[a + c] * t : src[a + c]; img.data[a + c] = v; if (PP + PW + i < W) img.data[b + c] = v; } }
-    const p = paintTile(img, PP, { layers: [{ w: 26, len: [2, 6], tol: 0, gap: 0.95, jitter: 10, bristles: 3 }, { w: 9, len: [2, 8], tol: 48, gap: 1.2, jitter: 11, bristles: 1 }, { w: 4.4, len: [2, 8], tol: 84, gap: 1.5, jitter: 10 }], edge: 0.34, accents: ACCENT.stone, accentRate: 0.24, accentMix: 0.42, sigma: 3.4, seed: 4 });
+    const pen = rng(52);
+    const faces = [];
+    const behind = (x, y, bw, bh) => [0, 400].some((px) => x < px + 28 && x + bw > px - 28 && y + bh > 306 && y < 532);
+    for (const g of out) g.traverse((o) => { if (o.userData.face && !behind(...o.userData.face)) { const [x, ...rest] = o.userData.face; faces.push([x + pad, ...rest]); } });
+    for (let i = 0; i < 48; i++) faces.push([pad + i * 16.667 + 3, 86, 9, 11, "slate"]);
+    const { list: stones, taken } = touches(img, faces, res, pen, 84);
+    // what a stone covers on one side of the seam it covers on the other
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const q = x < PP ? x + PW : x >= PP + PW ? x - PW : -1; if (q >= 0) taken[y * W + x] = taken[y * W + q] = taken[y * W + x] | taken[y * W + q]; }
+    const p = paintTile(img, PP, {
+      brush: true, layers: [{ w: 24, len: [3, 6], tol: 0, gap: 0.82, jitter: 11, bristles: 3 }, { w: 11, len: [3, 9], tol: 70, gap: 1.1, jitter: 12, bristles: 2 }, { w: 6, len: [3, 10], tol: 110, gap: 1.6, jitter: 10, bristles: 1 }], edge: 0.34,
+      accents: ACCENT.stone, accentRate: 0.24, accentMix: 0.42, sigma: 3.4, seed: 4, detail: (x, y) => (taken[(y | 0) * W + (x | 0)] ? 2.4 : 1),
+    });
+    // the ring of the arch, one or two pulls to a stone, from the soffit outward
+    const wedges = [200, 600].flatMap((c) => Array.from({ length: 31 }, (_, i) => {
+      if (i === 15) return [];
+      const at = (t, k) => [(c + pad + Math.cos(Math.PI * (1 + t / 31)) * k) * res, (272 + Math.sin(Math.PI * (1 + t / 31)) * k) * res];
+      const seen = patch(img, ...at(i + 0.5, 170).map((v) => v - 7), ...at(i + 0.5, 170).map((v) => v + 7));
+      if (!seen) return [];
+      const own = pen.gauss() * 12;
+      const out = i % 2 ? 184 : 178;
+      return [0.28, 0.72].map((t, k) => [css(shade(seen.c, own + (k ? -7 : 7) + pen.gauss() * 6)), 11 * res * pen.range(0.8, 1), [at(i + t, 160), at(i + t + pen.gauss() * 0.06, 170), at(i + t, out)]]).concat(pen() < 0.7 ? [[css(shade(seen.c, own + pen.range(18, 40))), pen.range(2, 4), [at(i + 0.2, 162), at(i + 0.24, pen.range(172, 182))]]] : []);
+    })).flat();
+    // the lines of the ring, the roundels and the lamps are known: they are drawn, not looked for
+    const arcs = [200, 600].flatMap((c) => [[189, 5], [157, 4.5]].flatMap(([k, q]) => around(img, pen, (c + pad) * res, 272 * res, k * res, q, { span: [0.14, 0.42], over: 0.06, jitter: 9, tune: (v, a) => (Math.sin(a) > -0.08 || Math.abs(Math.cos(a)) < 0.1 ? null : blend(shade(v, 26), "#9fb0ea", pen.range(0.15, 0.5))) })))
+      // they pass behind the cornice and stand on the impost
+      .map(([tone, q, pts]) => [tone, q, pts.filter(([, y]) => y > 110 * res && y < 250 * res)]).filter(([, , pts]) => pts.length > 2);
+    const hung = [];
+    for (const px of [pad, pad + 400]) {
+      const turn = (x, y, q, a, b) => Array.from({ length: 8 }, (_, i) => { const v = a + ((b - a) * i) / 7; return [(x + Math.cos(v) * q) * res, (y + Math.sin(v) * q) * res]; });
+      const round = (x, y, q, n, lw, tones, dark) => { const a0 = pen.range(2.8, 3.6); for (let i = 0; i < n; i++) { const [a, b] = [a0 + (i / n) * T, a0 + ((i + pen.range(1, 1.25)) / n) * T]; if (dark) hung.push([dark, lw * res * 1.3, turn(x + lw * 0.4, y + lw * 0.5, q, a, b)]); hung.push([css(shade(blend(...tones, pen.range(0, 1) * (0.5 - 0.5 * Math.cos((a + b) / 2 + 2.2))), pen.gauss() * 8)), lw * res * pen.range(0.85, 1.3), turn(x, y, q, a, b)]); } };
+      round(px, 178, 24, 4, 11, ["#0a1236", "#1a2a68"]);
+      round(px, 178, 36, 5, 4.4, ["#dfe4f4", "#4a5fb4"], "#070c26");
+      round(px, 178, 29, 4, 2, ["#f0d27e", "#8a5c26"], "#2a1a14");
+      for (let i = 0; i < 6; i++) round(px + Math.cos((i / 6) * T) * 13.5, 178 + Math.sin((i / 6) * T) * 13.5, 9.4, 2, 1.7, ["#bcc8f0", "#4b62ba"], "#080e2a");
+      for (let i = 0; i < 20; i++) { const [x, y] = [px + Math.cos((i / 20) * T) * 36, 178 + Math.sin((i / 20) * T) * 36]; hung.push([pen.pick(["#c8922e", "#e6c06a", "#8a5c26"]), pen.range(2.6, 4), [[(x - 1.6) * res, (y + 0.8) * res], [(x + 1) * res, (y - 1.4) * res]]]); }
+      hung.push(["#3b2512", 17, [[(px - 3) * res, 181 * res], [(px + 5) * res, 180 * res]]], ["#c8922e", 14, [[(px - 5) * res, 181 * res], [(px + 4) * res, 175 * res]]], ["#f6e6b4", 5, [[(px - 4) * res, 178 * res], [px * res, 173.5 * res]]]);
+      // the lamp: dark glazing bars laid over two warm panes
+      const pull = (tone, q, ...pts) => hung.push([tone, q, pts.map(([x, y]) => [(px + x + pen.gauss() * 0.3) * res, y * res])]);
+      for (const s of [-1, 1]) { pull("#b8741f", 11, [s * 8, 288], [s * 6, 304], [s * 5, 319]); pull("#f0bf52", 9, [s * 6, 290], [s * 5, 303], [s * 4, 317]); pull("#fbeeb8", 4.5, [s * 5.5, 293], [s * 4.5, 308]); }
+      pull("#15122a", 2.6, [0, 288], [0, 319]);
+      for (const s of [-1, 1]) pull("#15122a", 3, [s * 12.5, 288], [s * 8, 320]);
+      pull("#15122a", 5, [-15, 290], [0, 288], [16, 290]);
+      pull("#15122a", 5, [-11, 319], [12, 319]);
+      pull("#7f93dc", 2.5, [-13, 286], [-4, 283], [6, 284]);
+    }
+    const kept = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const [X, Y] = [((((x - PP) / res + 200) % 400) + 400) % 400 - 200, y / res]; if (Math.hypot(X, Y - 178) < 42 || (Math.abs(X) < 17 && Y > 280 && Y < 324)) kept[y * W + x] = 1; }
+    // a light beside a stone belongs to the stone
+    const near = new Uint8Array(W * H);
+    for (let y = 5; y < H - 5; y++) for (let x = 5; x < W - 5; x++) { const i = y * W + x; near[i] = kept[i] | taken[i] | taken[i - 5] | taken[i + 5] | taken[i - 5 * W] | taken[i + 5 * W]; }
+    const tiled = (list, lot = 400) => pulled(list.map(([tone, q, pts]) => [tone, q, pts.map(([x, y]) => [x - PP, y])]), PW, lot);
     const warm = isWarm(img, 24);
-    const o = { R: 8, soft: 0.7, lo: 18, mid: 22, hi: 42, min: 14, eps: 0.9, dx: -PP };
-    return { svg: plate(w, h, res, `<path fill="#0f1a4c" d="${trace(alpha(img), W, H, 120, { dx: -PP })}"/>`, p.body, cuts(img, ["#060920", "#6f86d6", "#d5dcf0"], { ...o, only: (i) => !warm(i) }), cuts(img, ["#2a1a14", "#c8922e", "#f2dc8f"], { ...o, lo: 27, mid: 34, hi: 62, only: warm })), study: img, count: p.count };
+    const [dark, light] = [accentField(img, 8, -1, 0.7), accentField(img, 8, 1, 0.7)];
+    const only = (f, keep) => f.map((v, i) => (keep(i) ? v : -40));
+    const crest = (f, level, tone, seed, over = {}) => pulled(trimmed(img, follow(img, PP, f, level, tone, { long: [40, 170], min: 30, mix: 0.4, seed, ...over }), PP), PW, 400);
+    const cold = (i) => !warm(i) && !taken[i] && !kept[i];
+    const pale = (i) => !warm(i) && !near[i];
+    const gilt = (i) => warm(i) && !kept[i];
+    return { svg: plate(w, h, res, `<path fill="#0f1a4c" d="${trace(alpha(img), W, H, 120, { dx: -PP })}"/>`, p.body, tiled([...stones, ...wedges]), crest(only(dark, cold), 24, "#060920", 21), crest(only(light, pale), 28, "#6f86d6", 22, { thick: [1.5, 7] }), crest(only(light, pale), 54, "#d5dcf0", 23, { thick: [1.5, 6] }), crest(only(dark, gilt), 27, "#2a1a14", 24, { long: [14, 60], min: 20 }), crest(only(light, gilt), 32, "#c8922e", 25, { long: [14, 60], min: 20 }), crest(only(light, gilt), 60, "#f2dc8f", 26, { long: [14, 60], min: 14 }), pulled(trimmed(img, arcs.map(([tone, q, pts]) => [tone, q, pts.map(([x, y]) => [x - PP, y])]), PP), PW, 400), tiled(hung)), study: img, count: p.count };
   },
 };
