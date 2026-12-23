@@ -7,6 +7,7 @@ import { Layer, Scene } from "@/components/stage/Scene";
 import type { Frame } from "@/components/stage/Stage";
 import { EMAIL, PROFILES } from "@/lib/content";
 import { S, zoom } from "@/lib/journey";
+import { Credit } from "./Credit";
 import { Birds } from "./Passers";
 import { iris } from "./iris";
 
@@ -50,14 +51,14 @@ export function ColophonBack() {
             <div>
               <dt>Virginia Tech</dt>
               <dd>
-                  BS Computer Science, Finance minor.
-                  <br />
-                  May 2027.
-                </dd>
+                BS Computer Science, Finance minor.
+                <br />
+                May 2027.
+              </dd>
             </div>
             <div>
               <dt>
-                  <a href="https://vtblockchain.com/" target="_blank" rel="noreferrer">
+                <a href="https://vtblockchain.com/" target="_blank" rel="noreferrer">
                   Virginia Tech Blockchain Club
                 </a>
               </dt>
@@ -65,6 +66,7 @@ export function ColophonBack() {
             </div>
           </dl>
         </div>
+        <Credit style={d(460)} />
       </Layer>
     </Scene>
   );

@@ -5,7 +5,7 @@ import { pull } from "./brush.js";
  * stay vector until this point, so a plate is drawn at the exact pixel size
  * its element has. Runs in the worker.
  */
-type Ctx = OffscreenCanvasRenderingContext2D;
+type Ctx = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
 type Matrix = [number, number, number, number, number, number];
 type Gradient = { line: [number, number, number, number]; box: [number, number, number, number]; stops: [number, string, number][] };
 type Op =
@@ -32,6 +32,7 @@ export async function load(url: string): Promise<Plate> {
   return { ...head, data: new Uint8Array(buffer, 4 + length) };
 }
 
+/** Returns where the next stroke starts. */
 function strokes(ctx: Ctx, plate: Plate, offset: number, count: number) {
   const { data, colors } = plate;
   const k = 1 / plate.q;
@@ -104,6 +105,7 @@ function strokes(ctx: Ctx, plate: Plate, offset: number, count: number) {
   }
   ctx.globalAlpha = base;
   ctx.lineCap = "round";
+  return i;
 }
 
 function paintOf(ctx: Ctx, fill: Gradient | string) {
@@ -203,4 +205,45 @@ export function render(plate: Plate, width: number, height: number, fit: Fit) {
   ctx.setTransform(sx, 0, 0, sy, (width - bw * sx) / 2 - bx * sx, (height - bh * sy) / 2 - by * sy);
   run(ctx, plate, plate.ops);
   return canvas;
+}
+
+/**
+ * Paints a brushed plate over time: call the returned function with the share,
+ * 0 to 1, that should be done by now. Whatever is not a brushstroke only closes
+ * the gaps between them, so it is held back and slipped in from below at the end.
+ */
+export function replay(plate: Plate, canvas: HTMLCanvasElement) {
+  const under = new OffscreenCanvas(canvas.width, canvas.height);
+  const [ctx, base] = [canvas.getContext("2d"), under.getContext("2d")];
+  if (!ctx || !base) throw new Error("No 2D context");
+  const [bx, by, bw, bh] = plate.box;
+  const [sx, sy] = [canvas.width / bw, canvas.height / bh];
+  for (const c of [ctx, base]) {
+    c.setTransform(sx, 0, 0, sy, -bx * sx, -by * sy);
+    c.lineCap = "round";
+    c.lineJoin = "round";
+  }
+  const { ops, data } = plate;
+  const total = ops.reduce((n, op) => n + (op[0] === "s" ? op[2] : 1), 0);
+  let [at, within, offset, done] = [0, 0, 0, 0];
+  const next = () => {
+    const op = ops[at];
+    if (op[0] === "s") {
+      if (!within) offset = op[1];
+      let i = offset;
+      while (data[i++] > 127);
+      offset = strokes(data[i] & 8 ? ctx : base, plate, offset, 1);
+      if (++within === op[2]) [at, within] = [at + 1, 0];
+    } else {
+      run(base, plate, [op]);
+      at++;
+    }
+    if (++done < total) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = "destination-over";
+    ctx.drawImage(under, 0, 0);
+  };
+  return (share: number) => {
+    while (done < total * share) next();
+  };
 }

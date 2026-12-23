@@ -545,6 +545,29 @@ div.scene {
   .lede a:hover, .record a:hover { text-decoration-thickness: 2px; }
 }
 
+.card-credit { left: 7vw; bottom: calc(100lvh - 100svh + var(--u) * 3.4); gap: calc(var(--u) * 0.5); }
+/* the skyline fades out under the small print */
+.card-credit::before { content: ""; position: absolute; z-index: -1; inset: -2.2em -6em -1.6em; background: radial-gradient(closest-side, var(--paper) 52%, transparent); }
+.card-credit > p { margin: 0; font-size: clamp(0.8rem, calc(var(--u) * 1.02), 1.2rem); font-weight: 400; line-height: 1.4; color: color-mix(in srgb, var(--ink) 74%, transparent); }
+.plaque-small { min-height: 34px; min-width: 5rem; padding: 0 1.2rem; border: 0; background: none; font-family: inherit; font-size: clamp(0.84rem, calc(var(--u) * 1.02), 1.2rem); font-weight: inherit; cursor: pointer; }
+
+/* ── how it was made ───────────────────────────────────────────────────── */
+html:has(.making[open]) { overflow: hidden; }
+.making { position: fixed; inset: 0; margin: auto; width: min(62rem, 100vw - 2rem); height: fit-content; max-width: none; max-height: calc(100svh - 2rem); padding: 0; border: 0; overflow: auto; overscroll-behavior: contain; color: var(--ink); background: var(--paper); text-shadow: none; opacity: 0; translate: 0 1.2rem; transition: opacity 0.35s, translate 0.5s var(--out), overlay 0.35s allow-discrete, display 0.35s allow-discrete; }
+.making[open] { opacity: 1; translate: 0 0; }
+@starting-style { .making[open] { opacity: 0; translate: 0 1.2rem; } }
+.making::backdrop { background: #080b1e; opacity: 0; transition: opacity 0.35s, overlay 0.35s allow-discrete, display 0.35s allow-discrete; }
+.making[open]::backdrop { opacity: 0.72; }
+@starting-style { .making[open]::backdrop { opacity: 0; } }
+.making-sheet { position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr); align-items: center; gap: 2.5rem; padding: 2.25rem 2.75rem; }
+.making-sheet > .ground { z-index: -1; }
+.making-plate { display: block; width: 100%; max-height: calc(100svh - 7rem); object-fit: contain; }
+.making h2 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: clamp(1.7rem, 3.2vw, 2.5rem); line-height: 1.1; }
+.making h3 { margin: 0; color: var(--lapis); font-family: var(--font-display); font-weight: 400; font-size: 1.3rem; line-height: 1.2; }
+.making p { margin: 0; font-size: 1.06rem; line-height: 1.38; text-wrap: pretty; }
+.making-text { display: grid; justify-items: start; gap: 1.1rem; }
+.making ol { display: grid; gap: 0.85rem; margin: 0; padding: 0; list-style: none; }
+
 /* ── fixtures ──────────────────────────────────────────────────────────── */
 .stage { --chrome: var(--ivory); }
 .stage[data-tone="paper"] { --chrome: var(--ink); }
@@ -605,8 +628,8 @@ html:has(.loader[data-hold]) { overflow: hidden; }
     --hub-y: calc(var(--mid) + var(--u) * 29);
     --car: calc(var(--u) * 22);
     --watch-x: 50vw;
-    --watch-r: calc(var(--u) * 15.4);
-    --watch-y: calc(var(--mid) + var(--u) * 20);
+    --watch-r: calc(var(--u) * 14);
+    --watch-y: calc(var(--mid) + var(--u) * 17.5);
   }
   .loader-clock { --units: 24; }
   .ov-name { left: 7vw; top: calc(var(--mid) - var(--u) * 48); width: calc(var(--u) * 41); }
@@ -651,7 +674,13 @@ html:has(.loader[data-hold]) { overflow: hidden; }
 
   .card-contact { left: 7vw; top: calc(var(--mid) - var(--u) * 46); }
   .mail { font-size: calc(var(--u) * 7.6); }
-  .co-poppies { top: calc(var(--mid) + var(--u) * 13); left: calc(var(--watch-x) + var(--u) * 8); }
+  .co-astrolabe { width: calc(var(--u) * 44); left: calc(var(--watch-x) - var(--u) * 22); top: calc(var(--watch-y) - var(--u) * 22); }
+  .card-credit { bottom: calc(100lvh - 100svh + 68px + env(safe-area-inset-bottom)); }
+  .making-sheet { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; padding: 1.5rem 1.4rem; }
+  .making-plate { width: auto; height: 32svh; justify-self: center; }
+  .card-credit > p { max-width: 54vw; }
+  .making-close { position: sticky; bottom: 0; justify-self: stretch; padding: 1.4rem 0 1.2rem; margin-bottom: -1.5rem; background: linear-gradient(transparent, var(--paper) 32%); }
+  .co-poppies { top: calc(var(--mid) + var(--u) * 11); left: calc(var(--watch-x) + var(--u) * 8); }
 }
 
 @media (prefers-reduced-motion: reduce) {
