@@ -80,7 +80,7 @@ export function Art({
       cancel();
       cancel = requestInk({
         order,
-        url: `/ink/${name}.ink`,
+        name,
         width: Math.max(1, Math.round(cw * k)),
         height: Math.max(1, Math.round(ch * k)),
         fit,

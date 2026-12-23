@@ -1,7 +1,7 @@
 import { ACCENT, P, blend, plate, ramp } from "../palette.js";
 import { noise2, paint, rng } from "../painter.js";
-import { acanthus, ball, box, expose, grade, group, lathe, lathe3z, material, place, plate3, ring, rgb, rod, surface, THREE, tube, volute } from "../studio.js";
-import { CX, CY, TAU, arc, archPts, board, chalk, cord, css, finish, gondola, polar, ruled, times, wash } from "./wheel-kit.js";
+import { acanthus, ball, box, expose, grade, group, lathe, lathe3z, material, place, plate3, ring, rgb, rod, spiral, surface, THREE, tube, volute } from "../studio.js";
+import { CX, CY, TAU, arc, archPts, board, chalk, cord, css, finish, gondola, polar, ruled, stroke, times, wash, wrought } from "./wheel-kit.js";
 
 const [W, H, RES] = [460, 700, 1.4];
 const shot = (model, over = {}, tone = {}) => grade(expose(model, W, H, { res: RES, rim: 0.55, cold: 0xb4bfe8, ...over }), { contrast: 1.3, amount: 0.5, ...tone });
@@ -40,7 +40,7 @@ function carriage({ frame, behind, wall, mid, front, vectors = "", under = "", s
     for (const [fx, fy, R, t] of focus) if (Math.hypot(x - fx, y - fy) < R) k = Math.min(k, t);
     return k;
   };
-  return finish(b, { seed, accents, accentRate: 0.17, flow: (x, y) => n.curl(x / 260, y / 260, 2), flowWeight: 0.25, detail, specks: 900, speckTones: [P.bone, P.ochre, P.midnight, P.periwinkle] }, vectors, under);
+  return finish(b, { brush: true, bed: "#23285a", seed, accents, accentRate: 0.17, flow: (x, y) => n.curl(x / 260, y / 260, 2), flowWeight: 0.25, detail, specks: 260, speckTones: [P.bone, P.ochre, P.midnight, P.periwinkle] }, vectors, under);
 }
 
 /** Paper disc with cut rays, half hidden behind the frame. */
@@ -116,21 +116,62 @@ export default {
     const lamp = glowing(0xffcf6a);
     const at = (R, deg, z = 0) => [...polar(c, c, R, ((deg - 90) * Math.PI) / 180), z];
     const vol = (R, deg, size, start, dir, mat, over = {}) => { const [x, y] = at(R, deg); return volute(x, y, size, ((deg - 90) * Math.PI) / 180 + start, dir, mat, { w: size * 0.15, turns: 1.5, ...over }); };
+    // Bars, hoops and scrolls are painted along their length by `wrought`; everything
+    // else is an ornament that stands on them and goes to `paint`.
+    const [bars, runs] = [[], []];
+    /** The wheel is painted as one half and laid down twice: keep the bars of that half. */
+    const CUT = 0.17;
+    const bar = (mesh, pts, R, z, long) => {
+      const n = pts.length;
+      const mean = pts.reduce((s, p) => [s[0] + p[0] / n, s[1] + p[1] / n], [0, 0]);
+      if ((mean[0] - c) * Math.sin(CUT) - (mean[1] - c) * Math.cos(CUT) > 0) runs.push({ pts, r: R, z, long });
+      bars.push(mesh);
+      return mesh;
+    };
+    const hoop = (R, q, mat, z, long = [150, 330]) => {
+      runs.push({ pts: arc(c, c, R, CUT - Math.PI - 0.02, CUT + 0.02, 5), r: q, z, long });
+      const m = ring(c, c, R, q, mat, z);
+      bars.push(m);
+      return m;
+    };
+    const strut = (a, b, q, mat, long = [90, 150]) => bar(rod(a, b, q, mat), [a, b], q, a[2], long);
+    /** Leaves and beads get their own strokes over the painted ground. */
+    const top = [];
+    const mine = ([x, y]) => (x - c) * Math.sin(CUT) - (y - c) * Math.cos(CUT) > 0;
+    const leaf = (a, b, width, mat, o = {}) => {
+      const tip = 1 - 0.33 * (o.curl ?? 0.35);
+      if (mine([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])) top.push({ leaf: true, pts: [a, [a[0] + (b[0] - a[0]) * tip, a[1] + (b[1] - a[1]) * tip]], r: (t) => (width / 2) * 0.88 * Math.sin(Math.PI * Math.min(1, t * 0.93 + 0.05)) ** 0.75, z: o.z ?? 0 });
+      return acanthus(a, b, width, mat, o);
+    };
+    const knob = ([x, y], q, mat, z) => {
+      if (mine([x, y])) top.push({ dot: true, pts: [[x, y]], r: q, z: z + q });
+      const m = ball(x, y, q, mat, z);
+      if (q < 10) bars.push(m);
+      return m;
+    };
+    /** A small ring: drawn round, in a few short pulls. */
+    const eyelet = ([x, y], R, q, mat, z) => {
+      if (mine([x, y])) top.push({ pts: arc(x, y, R, 0.4, TAU + 0.9, 2), r: q * 1.15, z, long: [14, 22], plain: true });
+      const m = ring(x, y, R, q, mat, z);
+      bars.push(m);
+      return m;
+    };
+    const collar = (R, q, mat, z) => { top.push({ pts: arc(c, c, R, CUT - Math.PI - 0.07, CUT + 0.05, 3), r: q, z, long: [40, 74] }); return ring(c, c, R, q, mat, z); };
     const parts = [
-      ring(c, c, 868, 8.5, si, 10), ring(c, c, 856, 2.6, go, 16), ring(c, c, 800, 7.5, si, 10), ring(c, c, 811, 2.4, go, 16), ring(c, c, 834, 2.6, st, 4),
-      ring(c, c, 470, 4.6, si, 6), ring(c, c, 458, 2, go, 6), ring(c, c, 640, 3, st, 0), ring(c, c, 262, 5, si, 8), ring(c, c, 250, 1.8, go, 8),
-      times(100, (i) => { const [a, m, b] = [i * 3.6, (i + 0.5) * 3.6, (i + 1) * 3.6]; return [rod(at(864, a, 4), at(804, m, 4), 2.6, st), rod(at(804, m, 0), at(864, b, 0), 2.6, ir), i % 2 ? ball(...at(834, m).slice(0, 2), 4.6, go, 8) : ring(...at(834, m).slice(0, 2), 6.4, 1.8, si, 8)]; }),
-      times(60, (i) => { const big = i % 6 === 0; const R = big ? 9 : 6; const p = at(883 - R, i * 6); return [ball(p[0], p[1], R, lamp, 22), ring(p[0], p[1], R + 0.8, 1.5, go, 20), acanthus(at(848, i * 6), at(870, i * 6), 13, go, { z: 18, curl: 0.2, lobes: 2 })]; }),
+      hoop(868, 8.5, si, 10), hoop(856, 2.6, go, 16), hoop(800, 7.5, si, 10), hoop(811, 2.4, go, 16), hoop(834, 2.6, st, 4),
+      hoop(470, 4.6, si, 6), hoop(458, 2, go, 6), hoop(640, 3, st, 0), hoop(262, 5, si, 8), hoop(250, 1.8, go, 8),
+      times(100, (i) => { const [a, m, b] = [i * 3.6, (i + 0.5) * 3.6, (i + 1) * 3.6]; return [strut(at(864, a, 4), at(804, m, 4), 2.6, st), strut(at(804, m, 0), at(864, b, 0), 2.6, ir), i % 2 ? knob(at(834, m), 4.6, go, 8) : eyelet(at(834, m), 6.4, 1.8, si, 8)]; }),
+      times(60, (i) => { const big = i % 6 === 0; const R = big ? 9 : 6; const p = at(883 - R, i * 6); return [knob(p, R, lamp, 22), eyelet(p, R + 0.8, 1.5, go, 20), leaf(at(848, i * 6), at(870, i * 6), 13, go, { z: 18, curl: 0.2, lobes: 2 })]; }),
     ];
     for (let k = 0; k < 10; k++) {
       const d = k * 36;
       const A = (R, w, z = 0) => { const [x, y] = polar(c, c, R, ((d - 90) * Math.PI) / 180); const q = (d * Math.PI) / 180; return [x + Math.cos(q) * w, y + Math.sin(q) * w, z]; };
       const half = (R) => 9 + (R - 130) * 0.021;
-      for (const s of [-1, 1]) parts.push(tube([A(130, s * 9, 6), A(300, s * half(300), 6), A(470, s * half(470), 6), A(800, s * half(800), 6)], 5.4, si, { seg: 60, sides: 10 }));
-      times(17, (i) => { const [R0, R1] = [160 + i * 37, 197 + i * 37]; if (Math.abs((R0 + R1) / 2 - 470) < 60) return; const s = i % 2 ? 1 : -1; parts.push(rod(A(R0, -s * half(R0), 2), A(R1, s * half(R1), 2), 2, st), rod(A(R0, s * half(R0), -4), A(R1, -s * half(R1), -4), 1.7, ir)); });
+      for (const s of [-1, 1]) { const rail = [[130, 9], [300, half(300)], [470, half(470)], [800, half(800)]].map(([R, x]) => A(R, s * x, 6)); parts.push(bar(tube(rail, 5.4, si, { seg: 60, sides: 10 }), rail, 5.4, 6, [130, 260])); }
+      times(17, (i) => { const [R0, R1] = [160 + i * 37, 197 + i * 37]; if (Math.abs((R0 + R1) / 2 - 470) < 60) return; const s = i % 2 ? 1 : -1; parts.push(strut(A(R0, -s * half(R0), 2), A(R1, s * half(R1), 2), 2, st), strut(A(R0, s * half(R0), -4), A(R1, -s * half(R1), -4), 1.7, ir)); });
       // turned knops and leaves on the spoke
-      for (const [R, q] of [[300, 11], [470, 21], [640, 13], [775, 12]]) parts.push(ball(...A(R, 0).slice(0, 2), q, si, 14), ring(...A(R, 0).slice(0, 2), q * 1.18, 2.4, go, 16), ball(...A(R, 0).slice(0, 2), q * 0.4, go, 14 + q));
-      for (const [R, L, w, m] of [[488, 86, 36, si], [452, -86, 36, si], [652, 52, 25, go], [628, -52, 25, go], [310, 44, 22, si], [764, -46, 24, si]]) parts.push(acanthus(A(R, 0), A(R + L, 0), w, m, { z: 14, curl: 0.15, lobes: 5 }));
+      for (const [R, q] of [[300, 11], [470, 21], [640, 13], [775, 12]]) parts.push(knob(A(R, 0), q, si, 14), ring(...A(R, 0).slice(0, 2), q * 1.18, 2.4, go, 16), knob(A(R, 0), q * 0.4, go, 14 + q));
+      for (const [R, L, w, m] of [[488, 86, 36, si], [452, -86, 36, si], [652, 52, 25, go], [628, -52, 25, go], [310, 44, 22, si], [764, -46, 24, si]]) parts.push(leaf(A(R, 0), A(R + L, 0), w, m, { z: 14, curl: 0.15, lobes: 5 }));
       // wrought scrolls: a stem leaves its root, sweeps out and winds into an eye. Points are [R, across].
       const wind = (axis, s, root, ctrl, eye, q, dir, w, mat, z = 6) => {
         const start = [eye[0], eye[1] - q * (dir[1] ?? 1)];
@@ -141,38 +182,40 @@ export default {
         const world = ([R, x]) => { const [px, py] = polar(c, c, R, g - Math.PI / 2); return [px + Math.cos(g) * x * s, py + Math.sin(g) * x * s, z]; };
         const all = [...stem, ...coil].map(world);
         const [ex, ey] = all[all.length - 1];
-        return [tube(all, (t) => w * (1.1 - 0.55 * t), mat, { seg: 90, sides: 8 }), ball(ex, ey, w * 1.15, mat === go ? si : go, z + 2)];
+        const thin = (t) => w * (1.1 - 0.55 * t);
+        return [bar(tube(all, thin, mat, { seg: 90, sides: 8 }), all, thin, z, [q * 2, q * 3.4]), knob([ex, ey], w * 1.15, mat === go ? si : go, z + 2)];
       };
       for (const s of [-1, 1]) {
         const e = k % 5 < 2 ? 2 : -3;
         parts.push(
-          acanthus(A(478, s * 12), A(540, s * 44), 24, go, { z: 14, curl: 0.3 }), acanthus(A(462, s * 12), A(406, s * 40), 24, go, { z: 14, curl: 0.3 }),
+          leaf(A(478, s * 12), A(540, s * 44), 24, go, { z: 14, curl: 0.3 }), leaf(A(462, s * 12), A(406, s * 40), 24, go, { z: 14, curl: 0.3 }),
           wind(d, s, [482, 14], [560, 44], [600, 118 + e], 47, [1], 6.4, si), wind(d, s, [548, 36], [600, 62], [668 + e, 64], 24, [1, -1], 4.4, go, 4),
           wind(d, s, [794, 20], [730, 30], [708, 116 + e], 44, [-1], 6.2, si), wind(d, s, [726, 48], [700, 40], [664, 146], 20, [-1], 4, st, 2),
           wind(d, s, [276, 12], [330, 30], [384, 76 + e], 29, [1], 5.2, si), wind(d, s, [464, 14], [430, 20], [424, 56], 17, [-1], 4, go),
           wind(d + 18, s, [474, 2], [500, 4], [530, 26], 17, [1], 4, st), wind(d + 18, s, [794, 2], [770, 6], [744, 38], 25, [-1], 4.8, go),
-          acanthus(A(566, s * 62), A(626, s * 52), 20, si, { z: 12, curl: 0.3 }), acanthus(A(716, s * 74), A(764, s * 94), 20, go, { z: 12, curl: 0.3 }), acanthus(A(346, s * 44), A(396, s * 34), 17, go, { z: 12, curl: 0.3 }),
-          tube([at(168, d + s * 6), at(210, d + s * 13), at(250, d + s * 16)], 4, si, { sides: 8 }),
+          leaf(A(566, s * 62), A(626, s * 52), 20, si, { z: 12, curl: 0.3 }), leaf(A(716, s * 74), A(764, s * 94), 20, go, { z: 12, curl: 0.3 }), leaf(A(346, s * 44), A(396, s * 34), 17, go, { z: 12, curl: 0.3 }),
+          ((l) => bar(tube(l, 4, si, { sides: 8 }), l, 4, 0, [80, 120]))([at(168, d + s * 6), at(210, d + s * 13), at(250, d + s * 16)]),
         );
       }
       const m = d + 18;
       parts.push(
-        acanthus(at(480, m), at(590, m), 34, si, { z: 10, curl: 0.15, lobes: 5 }), acanthus(at(790, m), at(716, m), 30, go, { z: 10, curl: 0.15, lobes: 4 }), acanthus(at(262, m), at(350, m), 28, si, { z: 10, curl: 0.15, lobes: 5 }), acanthus(at(462, m), at(398, m), 22, go, { z: 10, curl: 0.15 }),
-        ball(...at(608, m).slice(0, 2), 9, go, 10), ball(...at(700, m).slice(0, 2), 6, si, 10), ball(...at(362, m).slice(0, 2), 7, go, 10), ball(...at(470, m).slice(0, 2), 11, si, 10), ring(...at(470, m).slice(0, 2), 13, 2, go, 10),
-        rod(at(616, m), at(692, m), 2.4, st),
+        leaf(at(480, m), at(590, m), 34, si, { z: 10, curl: 0.15, lobes: 5 }), leaf(at(790, m), at(716, m), 30, go, { z: 10, curl: 0.15, lobes: 4 }), leaf(at(262, m), at(350, m), 28, si, { z: 10, curl: 0.15, lobes: 5 }), leaf(at(462, m), at(398, m), 22, go, { z: 10, curl: 0.15 }),
+        knob(at(608, m), 9, go, 10), knob(at(700, m), 6, si, 10), knob(at(362, m), 7, go, 10), knob(at(470, m), 11, si, 10), ring(...at(470, m).slice(0, 2), 13, 2, go, 10),
+        strut(at(616, m), at(692, m), 2.4, st),
       );
     }
     // hub: a dished boss with gadroons, two rows of leaves and a glass eye
     parts.push(
       lathe3z(c, c, [[160, 0], [160, 14], [152, 20], [146, 14], [138, 14], [126, 26], [104, 34], [98, 30], [84, 30], [70, 44], [56, 60], [46, 62], [40, 54], [30, 54]], si, 4),
-      ring(c, c, 160, 5, go, 14), ring(c, c, 142, 3, go, 22), ring(c, c, 100, 3.4, go, 38), ring(c, c, 42, 4, go, 66),
-      times(40, (i) => ball(...polar(c, c, 151, (i / 40) * TAU), 4.6, i % 2 ? si : go, 24)),
-      times(20, (i) => acanthus(polar(c, c, 60, ((i + 0.5) / 20) * TAU), polar(c, c, 134, ((i + 0.5) / 20) * TAU), 25, si, { z: 40, curl: 0.1, lobes: 5, cup: 0.7 })),
-      times(20, (i) => acanthus(polar(c, c, 58, (i / 20) * TAU), polar(c, c, 106, (i / 20) * TAU), 17, go, { z: 58, curl: 0.1, lobes: 4, cup: 0.7 })),
-      times(10, (i) => acanthus(polar(c, c, 150, ((i + 0.5) / 10) * TAU), polar(c, c, 196, ((i + 0.5) / 10) * TAU), 30, go, { z: 12, curl: 0.2, lobes: 4 })),
-      ball(c, c, 34, material("enamel", { color: 0x2f49b8 }), 42), times(10, (i) => ball(...polar(c, c, 49, (i / 10) * TAU), 4, si, 70)), times(8, (i) => rod([...polar(c, c, 10, (i / 8) * TAU), 76], [...polar(c, c, 33, (i / 8) * TAU), 62], 2, go)), ball(c, c, 9, go, 74),
+      collar(160, 5, go, 14), collar(142, 3, go, 22), ring(c, c, 100, 3.4, go, 38), collar(42, 4, go, 66),
+      times(40, (i) => knob(polar(c, c, 151, (i / 40) * TAU), 4.6, i % 2 ? si : go, 24)),
+      times(20, (i) => leaf(polar(c, c, 60, ((i + 0.5) / 20) * TAU), polar(c, c, 134, ((i + 0.5) / 20) * TAU), 25, si, { z: 40, curl: 0.1, lobes: 5, cup: 0.7 })),
+      times(20, (i) => leaf(polar(c, c, 58, (i / 20) * TAU), polar(c, c, 106, (i / 20) * TAU), 17, go, { z: 58, curl: 0.1, lobes: 4, cup: 0.7 })),
+      times(10, (i) => leaf(polar(c, c, 150, ((i + 0.5) / 10) * TAU), polar(c, c, 196, ((i + 0.5) / 10) * TAU), 30, go, { z: 12, curl: 0.2, lobes: 4 })),
+      ball(c, c, 34, material("enamel", { color: 0x2f49b8 }), 42), times(10, (i) => knob(polar(c, c, 49, (i / 10) * TAU), 4, si, 70)), times(8, (i) => rod([...polar(c, c, 10, (i / 8) * TAU), 76], [...polar(c, c, 33, (i / 8) * TAU), 62], 2, go)), ball(c, c, 9, go, 74),
     );
-    const img = grade(expose(group(parts), C, C, { res: 1, keyDir: [-0.12, 0.2, 1], key: 0.85, dome: 0.7, rim: 0.2, env: 1, cold: 0xb4bfe8 }), { contrast: 1.45, amount: 0.5 });
+    const model = group(parts);
+    const img = grade(expose(model, C, C, { res: 1, keyDir: [-0.12, 0.2, 1], key: 0.85, dome: 0.7, rim: 0.2, env: 1, cold: 0xb4bfe8 }), { contrast: 1.45, amount: 0.5 });
     // The wheel turns, so its light may not have a side: fold the study onto its own
     // half turn, paint one half, and lay it down twice.
     const d = img.data;
@@ -188,20 +231,26 @@ export default {
       d[p + 3] = d[q + 3] = al;
     }
     const whole = new ImageData(new Uint8ClampedArray(d), C, C);
-    const [nx, ny] = [Math.sin(0.17), -Math.cos(0.17)];
-    for (let y = 0; y < C; y++) for (let x = 0; x < C; x++) if ((x - c) * nx + (y - c) * ny < -7) d[(y * C + x) * 4 + 3] = 0;
+    for (const m of bars) m.visible = false;
+    const hide = expose(model, C, C, { res: 1, passes: 1 });
+    const iron = wrought(whole, runs, { hide, seed: 9 });
+    const crown = wrought(whole, top, { seed: 21 });
+    // dark glass behind the hub's spokes, so the eye never shows the sky
+    const pupil = `<g data-brush="1" fill="none">${times(6, (i) => { const [o, l] = [3 + i * 5.6, Math.sqrt(37 ** 2 - (3 + i * 5.6) ** 2)]; const m = [c + Math.sin(CUT) * o, c - Math.cos(CUT) * o]; return stroke([-1, 0, 1].map((s) => [m[0] + Math.cos(CUT) * l * s, m[1] + Math.sin(CUT) * l * s]), i % 2 ? "#0c1040" : "#141c58", 15); }).join("")}</g>`;
+    const [nx, ny] = [Math.sin(CUT), -Math.cos(CUT)];
+    for (let y = 0; y < C; y++) for (let x = 0; x < C; x++) { const i = (y * C + x) * 4 + 3; d[i] = (x - c) * nx + (y - c) * ny < -7 ? 0 : Math.min(d[i], hide.data[i]); }
     const { body, count } = paint(img, {
-      accents: ACCENT.metal, accentMix: 0.4, quant: 17, seed: 3, accentRate: 0.16, sigma: 3, edge: 0.35,
+      brush: true, accents: ACCENT.metal, accentMix: 0.4, quant: 17, seed: 3, accentRate: 0.16, sigma: 3, edge: 0.35,
       layers: [
-        { w: 12, len: [2, 5], tol: 0, gap: 1, jitter: 14, bristles: 3 },
-        { w: 6, len: [3, 8], tol: 100, gap: 1.2, jitter: 15 },
-        { w: 3.2, len: [3, 9], tol: 160, gap: 1.55, jitter: 12 },
-        { w: 2, len: [3, 9], tol: 250, gap: 2.4, jitter: 7 },
+        { w: 13, len: [4, 9], tol: 0, gap: 0.75, jitter: 13, bristles: 3 },
+        { w: 7, len: [5, 13], tol: 105, gap: 1.05, jitter: 14, bristles: 2 },
+        { w: 4.2, len: [5, 14], tol: 175, gap: 1.5, jitter: 12 },
+        { w: 2.6, len: [5, 14], tol: 290, gap: 2.5, jitter: 7 },
       ],
-      detail: (x, y) => (Math.hypot(x - c, y - c) < 200 ? 0.8 : 1),
-      specks: 1500, speckTones: [P.bone, P.ochre, P.midnight],
+      detail: (x, y) => (Math.hypot(x - c, y - c) < 200 ? 0.85 : 1.6),
+      specks: 400, speckTones: [P.bone, P.ochre, P.midnight],
     });
-    return { svg: plate(C, C, 1, `<g id="wheel-half">${body}</g><use href="#wheel-half" transform="rotate(180 ${c} ${c})"/>`), study: whole, count };
+    return { svg: plate(C, C, 1, `<g id="wheel-half">${iron.body}${pupil}${body}${crown.body}</g><use href="#wheel-half" transform="rotate(180 ${c} ${c})"/>`), study: whole, count: count + iron.count + crown.count };
   },
 
   lantern() {
@@ -224,11 +273,14 @@ export default {
     });
     const face = (i, z = 3) => { const [s, t] = [lo[i], lo[(i + 1) % 6]]; const [p, q] = [hi[i], hi[(i + 1) % 6]]; const mid = (a, b, k) => a.map((v, d) => v + (b[d] - v) * k); const g = (u, v) => { const o = mid(mid(p, q, u), mid(s, t, u), v); return [o[0], o[1], o[2] + z]; }; return g; };
     const front = [5, 0, 1, 4].filter((i) => lo[i][2] + lo[(i + 1) % 6][2] > 0);
+    const LEAD = [[[0.5, 0.06], [0.9, 0.42], [0.5, 0.8], [0.1, 0.42], [0.5, 0.06]], [[0.1, 0.42], [0.04, 0.2]], [[0.9, 0.42], [0.96, 0.2]], [[0.5, 0.8], [0.5, 0.98]], [[0.03, 0.96], [0.2, 0.78], [0.5, 0.8], [0.8, 0.78], [0.97, 0.96]], [[0.5, 0.06], [0.5, 0]]];
+    const ARM = (s) => [[m + s * 62, 166, 10], [m + s * 88, 180, 10], [m + s * 84, 214, 10], [m + s * 74, 232, 10]];
+    const HOOK = [[140, 54, 0], [140, 44, 0], [148, 39, 0], [154, 28, 0], [148, 14, 0], [136, 11, 0], [127, 18, 0], [127, 27, 0]];
     const model = group(
       panes,
       hi.map((p, i) => [rod(p, lo[i], 3.4, si), ball(p[0], p[1], 5.4, go, p[2]), ball(lo[i][0], lo[i][1], 6, go, lo[i][2]), rod(p, hi[(i + 1) % 6], 3, si), rod(lo[i], lo[(i + 1) % 6], 3.6, si)]),
       // leading: a lozenge and tendrils over every near pane
-      front.map((i) => { const g = face(i); return [[[0.5, 0.06], [0.9, 0.42], [0.5, 0.8], [0.1, 0.42], [0.5, 0.06]], [[0.1, 0.42], [0.04, 0.2]], [[0.9, 0.42], [0.96, 0.2]], [[0.5, 0.8], [0.5, 0.98]], [[0.03, 0.96], [0.2, 0.78], [0.5, 0.8], [0.8, 0.78], [0.97, 0.96]], [[0.5, 0.06], [0.5, 0]]].map((l) => tube(l.map(([u, v]) => g(u, v)), 1.5, ir, { sides: 6 })); }),
+      front.map((i) => { const g = face(i); return LEAD.map((l) => tube(l.map(([u, v]) => g(u, v)), 1.5, ir, { sides: 6 })); }),
       // roof: two ogee tiers, pierced, with a crown of leaves
       lathe(m, [[3, 52], [10, 56], [12, 62], [7, 68], [9, 74], [20, 80], [27, 92], [23, 100], [21, 106]], si), lathe(m, [[20, 104], [28, 106], [29, 110], [28, 113], [20, 114]], go),
       lathe(m, [[21, 112], [24, 122], [36, 138], [56, 150], [66, 158], [66, 166], [56, 170], [40, 170]], si),
@@ -238,14 +290,28 @@ export default {
       // base
       lathe(m, [[52, 298], [76, 302], [80, 307], [76, 312], [60, 316], [56, 322], [64, 328], [52, 342], [30, 352], [17, 358], [13, 364], [18, 370], [12, 378], [5, 384], [7, 390], [3, 398], [1, 406]], si), lathe(m, [[70, 300], [81, 304], [82, 307], [81, 310], [70, 313]], go), lathe(m, [[10, 366], [19, 368], [20, 371], [18, 374], [10, 376]], go),
       times(17, (i) => { const a = -1.5 + (i / 16) * 3; return [ball(m + Math.sin(a) * 61, 322, 3.4, i % 2 ? go : si, Math.cos(a) * 61), acanthus([m + Math.sin(a) * 60, 330], [m + Math.sin(a) * 20, 356], 14, i % 2 ? si : go, { z: Math.cos(a) * 50 + 10, curl: 0, lobes: 4 })]; }),
-      [-1, 1].map((s) => [volute(m + s * 84, 322, 13, s > 0 ? Math.PI : 0, -s, si, { w: 3, z: 10 }), rod([m + s * 86, 334, 10], [m + s * 87, 344, 10], 1, go), lathe(m + s * 87, [[1, 342], [4, 348], [6, 356], [3, 362], [1, 368]], go, { z: 10 }), tube([[m + s * 62, 166, 10], [m + s * 88, 180, 10], [m + s * 84, 214, 10], [m + s * 74, 232, 10]], (t) => 3.4 - t * 1.6, si), volute(m + s * 78, 240, 9, s > 0 ? -1.4 : Math.PI + 1.4, s, go, { w: 2.2, z: 10 })]),
+      [-1, 1].map((s) => [volute(m + s * 84, 322, 13, s > 0 ? Math.PI : 0, -s, si, { w: 3, z: 10 }), rod([m + s * 86, 334, 10], [m + s * 87, 344, 10], 1, go), lathe(m + s * 87, [[1, 342], [4, 348], [6, 356], [3, 362], [1, 368]], go, { z: 10 }), tube(ARM(s), (t) => 3.4 - t * 1.6, si), volute(m + s * 78, 240, 9, s > 0 ? -1.4 : Math.PI + 1.4, s, go, { w: 2.2, z: 10 })]),
       // hook and ring
-      tube([[140, 54, 0], [140, 44, 0], [148, 39, 0], [154, 28, 0], [148, 14, 0], [136, 11, 0], [127, 18, 0], [127, 27, 0]], (t) => 4 - t * 2, si, { seg: 80 }), ball(127, 28, 3, go),
+      tube(HOOK, (t) => 4 - t * 2, si, { seg: 80 }), ball(127, 28, 3, go),
     );
-    return finish(grade(expose(model, w, h, { res: 1.7, rim: 0.6, cold: 0xb4bfe8 }), { contrast: 1.26, amount: 0.4, gold: 1 }), {
-      w, h, seed: 5, accents: ACCENT.gold, accentRate: 0.14, specks: 260, speckTones: [P.straw, P.umber, P.midnight],
-      layers: [{ w: 20, len: [2, 5], tol: 0, gap: 0.85, jitter: 12, bristles: 4 }, { w: 9, len: [2, 7], tol: 56, gap: 1.05, jitter: 13, bristles: 3 }, { w: 4.6, len: [2, 8], tol: 96, gap: 1.15, jitter: 11 }, { w: 2.6, len: [2, 8], tol: 150, gap: 1.6, jitter: 8 }],
-    });
+    const res = 1.7;
+    const study = grade(expose(model, w, h, { res, rim: 0.6, cold: 0xb4bfe8 }), { contrast: 1.26, amount: 0.4, gold: 1 });
+    // the thin ironwork is drawn last, each bar along its own length
+    const bent = (pts) => (pts.length < 3 ? pts : new THREE.CatmullRomCurve3(pts.map(([x, y]) => new THREE.Vector3(x, y, 0))).getSpacedPoints(pts.length * 8).map((p) => [p.x, p.y]));
+    const line = (pts, r, long, z = 0) => ({ pts: bent(pts).map(([x, y]) => [x * res, y * res]), r: typeof r === "function" ? (t) => r(t) * res : r * res, long, z });
+    const iron = wrought(study, [
+      ...front.flatMap((i) => { const g = face(i); return LEAD.map((l) => line(l.map(([u, v]) => g(u, v)), 1.5, [40, 90])); }),
+      ...[0, 1, 4, 5].map((i) => line([hi[i], lo[i]], 3.4, [90, 170], 1)).filter((_, i) => hi[[0, 1, 4, 5][i]][2] > 0),
+      line(HOOK, (t) => 4 - t * 2, [40, 70], 2),
+      ...[-1, 1].flatMap((s) => [line(ARM(s), (t) => 3.4 - t * 1.6, [50, 90], 2), line(spiral(m + s * 78, 240, 9, 1.4, s > 0 ? -1.4 : Math.PI + 1.4, 1.4, s), (t) => 2.2 * (1 - 0.55 * t), [16, 30], 2), line(spiral(m + s * 84, 322, 13, 2, s > 0 ? Math.PI : 0, 1.4, -s), (t) => 3 * (1 - 0.55 * t), [20, 36], 2), { ...line([[m + s * 87, 341], [m + s * 87, 369]], (t) => 6.6 * Math.sin(Math.PI * Math.min(1, 0.12 + t * 0.86)), [], 3), leaf: true }]),
+    ], { seed: 12 });
+    // the flame's own white, so that nothing darker can show through it
+    const glow = `<g data-brush="1" fill="none">${times(6, (i) => stroke([[m - 14 + i * 6, 288 - Math.abs(i - 2.5) * 6], [m - 13 + i * 5.4, 214 + Math.abs(i - 2.5) * 9]], i % 5 ? "#fdf3cf" : "#f6d77c", 13)).join("")}</g>`;
+    const out = finish(study, {
+      w, h, brush: true, bed: "#c98a2c", seed: 5, accents: ACCENT.gold, accentRate: 0.14, specks: 90, speckTones: [P.straw, P.umber, P.midnight],
+      layers: [{ w: 22, len: [3, 7], tol: 0, gap: 0.72, jitter: 12, bristles: 2 }, { w: 10, len: [4, 10], tol: 74, gap: 1, jitter: 14, bristles: 2 }, { w: 5.4, len: [4, 11], tol: 88, gap: 1.1, jitter: 11 }, { w: 3.2, len: [4, 12], tol: 128, gap: 1.4, jitter: 8 }],
+    }, "", glow);
+    return { ...out, svg: out.svg.replace("</svg>", `${iron.body}</svg>`), count: out.count + iron.count };
   },
 
   "card-sweeper"() {

@@ -24,8 +24,14 @@ const DYES: Dye[] = [
 const PAINT = ["#2436a4", "#4a5fd0", "#98a6e6", "#f3efe2", "#1c2a7a", "#98a6e6", "#d8b23a", "#eceae6"];
 
 /** Seconds a bird of ordinary pace takes across, and where it lands, in diagonals. */
-const CROSSING = 1.7;
+const CROSSING = 1.4;
 const TO = 1.26;
+/** Spacing of the hairs in the leaders' brushes, in art units. */
+const HAIR = 0.36;
+/** A stroke of paint arrives as a point and swells: [share of its lead, share of its width]. */
+const PRESS = [[1, 0.2], [0.8, 0.45], [0.55, 0.72]];
+/** The bare hairs follow the same way, so what they leave trails off in tails: [delay in seconds, share of width]. */
+const LIFT = [[0, 0.3], [0.022, 0.62], [0.05, 1]];
 /** Widest bird, in art units. */
 const LARGEST = 25;
 
@@ -98,7 +104,7 @@ export function hatch(u: number, order: number): Flock {
             bitmap?.close();
             resolve();
           };
-          cancels.push(requestInk({ order, url: `/ink/${name}.ink`, width, height: Math.round((width * BIRD_H) / BIRD_W), fit: "fill", done }));
+          cancels.push(requestInk({ order, name, width, height: Math.round((width * BIRD_H) / BIRD_W), fit: "fill", done }));
         }),
     ),
   );
@@ -159,16 +165,16 @@ export function launch({ sheet, blank, glass, birds, vw, vh, u }: Flight) {
     const lead: Bird = { lane, delay: 0.2 * Math.abs(lane) ** 1.6 + r.range(0, 0.13), size: r.range(9, 14), pace: 1, dye: r.pick([0, 0, 1, 2, 2, 3]), beat: r.range(17, 23), phase: r.range(0, 4), sway: 0 };
     flock.push(lead);
     const reach = ((2.28 * half) / count) * 0.8;
-    const n = Math.round((2 * reach) / (u * 0.27));
+    const n = Math.round((2 * reach) / (u * HAIR));
     let [tone, load, slack, tuft] = ["", 0, 0, 0];
     for (let j = 0; j < n; j++) {
       // hairs of a brush hold together in tufts of one colour and one length
-      if (tuft-- <= 0) [tone, load, slack, tuft] = [r.pick(PAINT), r.range(0, 0.085), r.range(0, 0.075), Math.floor(r.range(3, 12))];
+      if (tuft-- <= 0) [tone, load, slack, tuft] = [r.pick(PAINT), r.range(0, 0.085), r.range(0, 0.075), Math.floor(r.range(2, 9))];
       const o = (j / (n - 1)) * 2 - 1;
       bristles.push({
         lead,
         off: o * reach,
-        lag: 0.02 + 0.09 * Math.abs(o) ** 1.4 + slack + r.range(0, 0.04),
+        lag: 0.09 * Math.abs(o) ** 1.4 + slack + r.range(0, 0.04),
         width: ((2 * reach) / n) * 2.4,
         wet: load < 0.02 ? 0 : load + r.range(0, 0.04),
         paint: shade(r.range(0, 1) < 0.12 ? r.pick(PAINT) : tone, r.range(-0.34, 0.26)),
@@ -224,7 +230,7 @@ export function launch({ sheet, blank, glass, birds, vw, vh, u }: Flight) {
 
   // the moment the slowest bristle has crossed the far corner
   let bare = 0;
-  while (bristles.some((b) => along(b.lead, bare - b.lag) < 1.02)) bare += 0.02;
+  while (bristles.some((b) => along(b.lead, bare - b.lag - LIFT[LIFT.length - 1][0]) < 1.02)) bare += 0.02;
 
   let last = 0;
   const brush = (t: number) => {
@@ -232,17 +238,22 @@ export function launch({ sheet, blank, glass, birds, vw, vh, u }: Flight) {
     sheet.lineJoin = "round";
     // a loaded brush runs just ahead of the bare one
     sheet.globalCompositeOperation = blank ? "source-over" : "source-atop";
-    for (const b of bristles) {
-      if (!b.wet || !trace(b, last - b.lag + b.wet, t - b.lag + b.wet)) continue;
-      sheet.strokeStyle = b.paint;
-      sheet.lineWidth = b.width * 0.62;
-      sheet.stroke();
+    for (const [lead, share] of PRESS) {
+      for (const b of bristles) {
+        const ahead = b.wet * lead - b.lag;
+        if (!b.wet || !trace(b, last + ahead, t + ahead)) continue;
+        sheet.strokeStyle = b.paint;
+        sheet.lineWidth = b.width * share;
+        sheet.stroke();
+      }
     }
     sheet.globalCompositeOperation = "destination-out";
-    for (const b of bristles) {
-      if (!trace(b, last - b.lag, t - b.lag)) continue;
-      sheet.lineWidth = b.width;
-      sheet.stroke();
+    for (const [delay, share] of LIFT) {
+      for (const b of bristles) {
+        if (!trace(b, last - b.lag - delay, t - b.lag - delay)) continue;
+        sheet.lineWidth = b.width * share;
+        sheet.stroke();
+      }
     }
     if (t >= bare) sheet.clearRect(0, 0, vw, vh);
     last = t;
@@ -275,7 +286,7 @@ export function launch({ sheet, blank, glass, birds, vw, vh, u }: Flight) {
   const hairs: { s: number; by: Bristle[] }[] = [];
   const edge = Math.max(...bristles.map((b) => Math.abs(b.lead.lane * half + b.off)));
   const front = (t: number) => {
-    const step = u * 0.27;
+    const step = u * HAIR;
     if (!hairs.length) {
       for (let s = -edge; s <= edge; s += step) hairs.push({ s, by: bristles.filter((b) => Math.abs(b.lead.lane * half + b.off - s) < b.width / 2) });
     }
@@ -285,7 +296,8 @@ export function launch({ sheet, blank, glass, birds, vw, vh, u }: Flight) {
     };
     const tips = hairs.map(({ by }) => Math.max(-0.3, ...by.map((b) => along(b.lead, t - b.lag))));
     const side = (s: number, tip: number) => Array.from({ length: 13 }, (_, i) => spot(s, mix(-0.3, tip, i / 12)));
-    const reached = hairs.flatMap(({ s }, i) => [spot(s - step / 2, tips[i]), spot(s + step / 2, tips[i])]);
+    const point = 0.03;
+    const reached = hairs.flatMap(({ s }, i) => [spot(s - step / 2, tips[i] - point), spot(s, tips[i])]);
     return `path("M${[...side(-edge, tips[0]), ...reached, ...side(edge, tips[tips.length - 1]).reverse()].join("L")}Z")`;
   };
 

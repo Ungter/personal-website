@@ -2,6 +2,7 @@ import { ACCENT, P, plate } from "../palette.js";
 import { noise2, paint, rng } from "../painter.js";
 import { ball, box, group, lathe, lathe3z, plate3, ring, rod, surface, tube, volute } from "../studio.js";
 import { corner, lace, lapis, ochre } from "./window-panels.js";
+import { easel, edges, silhouette } from "./helpers/pulls.js";
 import { arcOf, blade, clamp, graved, ground, hoop, HOOPS, marks, metal, smooth, stuff, sweep, TAU, thrift } from "./window-kit.js";
 
 /** Few bristles, long strokes: these plates are on the first screen. */
@@ -428,8 +429,86 @@ function gear(o) {
   m.fill(hole, P.void);
   m.line([hole[1], hole[2], hole[3]], P.bone, 2.4);
   m.line([hole[3], hole[0], hole[1]], P.umber, 2);
-  return finish(400, 400, res, img, { accents: o.kind === "gold" ? ACCENT.gold : ACCENT.metal, seed: o.seed }, m.svg());
+  const hand = easel(img, { seed: o.seed, quant: 12, accentRate: 0.2, punch: 0.28, accents: o.kind === "gold" ? ACCENT.gold : ACCENT.metal });
+  const { r } = hand;
+  const lean = noise2(o.seed + 60);
+  // the brush runs round the rim and the hub, along the arms and out along each tooth
+  const flow = (x, y) => {
+    const [q, a] = [Math.hypot(x - c, y - c) / res, Math.atan2(y - c, x - c)];
+    if (q > root + 3) return a + Math.PI + Math.min(0.5, o.tooth / 70) * lean(x / 34, y / 34);
+    if (q > o.rim - 1 || q < o.hub * 1.2) return a + Math.PI / 2;
+    const t = (q - o.hub) / (o.rim - o.hub);
+    // pressed at the joint and lifted toward the middle of the arm
+    return a + Math.atan((q * (o.bend ?? 0) * Math.PI * Math.cos(t * Math.PI)) / (o.rim - o.hub)) + (t > 0.5 ? Math.PI : 0);
+  };
+  const trail = (x, y, w, most) => {
+    const step = Math.max(5, w * 0.8);
+    const pts = [[x, y]];
+    let last = flow(x, y);
+    const sign = r() < 0.12 ? -1 : 1;
+    while (pts.length <= most) {
+      let a = flow(x, y);
+      if (Math.cos(a - last) < 0) a += Math.PI;
+      if (Math.cos(a - last) < 0.6) break;
+      last = a;
+      x += Math.cos(a) * step * sign;
+      y += Math.sin(a) * step * sign;
+      if (!hand.on(x, y)) break;
+      pts.push([x, y]);
+    }
+    return pts;
+  };
+  const loops = silhouette(img, 1.5);
+  for (const { w: wide, len, gap, cut, teeth, ...how } of COATS) {
+    const w = teeth ? Math.min(wide, o.tooth * 0.36) : wide;
+    if (cut) {
+      // cut in the edges: one drag along each face of a tooth, several round a rim
+      for (const loop of loops) for (const run of edges(loop, w * 0.36)) for (let i = 0; i < run.length - 2; ) {
+        const n = Math.round(r.range(...len));
+        const part = run.slice(i, run.length - i < n * 1.4 ? undefined : i + n);
+        if (!hand.stroke(r() < 0.3 ? part.reverse() : part, w, how)) hand.stroke(part, w * 0.7, how);
+        i += Math.max(2, Math.round(part.length * 0.82));
+      }
+      continue;
+    }
+    const starts = [];
+    const cell = w * gap;
+    for (let y = cell / 2; y < 400 * res; y += cell) for (let x = cell / 2; x < 400 * res; x += cell) {
+      const [u, v] = [x + r.range(-0.5, 0.5) * cell, y + r.range(-0.5, 0.5) * cell];
+      if (hand.on(u, v) && (!teeth || Math.hypot(u - c, v - c) > (root + 4) * res)) starts.push([r(), u, v]);
+    }
+    for (const [, x, y] of starts.sort((a, b) => a[0] - b[0])) {
+      const pts = trail(x, y, w, Math.round(r.range(...len)));
+      if (pts.length > 1) hand.stroke(pts, w, how);
+    }
+  }
+  const base = loops.map((l) => l.map((p, i) => (i ? "L" : "M") + p.join(" ")).join("") + "Z").join("");
+  // rivets: a turn of dark, then one touch of light where the lamp finds it
+  const rivet = (q, a, size) => {
+    const [x, y] = polar(c, c, q * res, a + r.gauss() * 0.004);
+    const s = size * res * r.range(0.85, 1.15);
+    const way = r.range(0.3, 1.1);
+    hand.work.lay([[x - Math.cos(way) * s * 0.7, y + Math.sin(way) * s * 0.7], [x, y], [x + Math.cos(way) * s * 0.7, y - Math.sin(way) * s * 0.5]], r.pick(o.studs[0]), s * 1.7);
+    const [u, v] = [x - s * 0.3, y - s * 0.35];
+    hand.work.lay(r() < 0.2 ? [[u, v]] : [[u - s * 0.25, v + s * 0.2], [u + s * 0.35, v - s * 0.15]], r.pick(o.studs[1]), s * r.range(0.6, 0.95));
+  };
+  for (let i = 0; i < o.teeth; i++) rivet(root + o.tooth * 0.12, ((i + 0.5) / o.teeth) * TAU, Math.min(3, o.tooth * 0.13));
+  for (let i = 0; i < o.spokes * 2; i++) {
+    rivet(o.rim + 15, ((i + 0.5) / (o.spokes * 2)) * TAU, 3.4);
+    rivet(o.hub * 0.81, ((i + 0.5) / (o.spokes * 2)) * TAU, o.hub * 0.075);
+  }
+  return { svg: plate(400, 400, res, '<path fill="' + o.ground + '" d="' + base + '"/>', hand.work.svg(), m.svg().replace("<g ", '<g data-brush="1" ')), study: img, count: hand.work.count };
 }
+/** Loaded, dragged and lifted: broad pulls first, then the turn of the metal, then its edges, then thick light. */
+const COATS = [
+  { w: 18, len: [7, 14], gap: 1, tol: 0, least: 5, turn: 140, streaks: 1, jitter: 11 },
+  { w: 9, len: [5, 9], gap: 0.85, tol: 60, teeth: true, least: 4, turn: 130, streaks: 0.3, jitter: 11 },
+  { w: 10, len: [8, 18], gap: 0.95, tol: 80, least: 7, short: 4, turn: 120, streaks: 0.5, jitter: 11 },
+  { w: 4.4, len: [10, 26], gap: 1.4, tol: 105, least: 9, short: 6, turn: 130, jitter: 10 },
+  { w: 7.5, len: [9, 20], cut: true, least: 4, turn: 170, streaks: 0.3, jitter: 10, spill: 2.4 },
+  { w: 2.8, len: [10, 30], gap: 2.1, tol: 115, least: 10, short: 7, turn: 140, jitter: 9 },
+  { w: 8, len: [9, 20], gap: 7, tol: 0, streaks: 2, least: 7, short: 6, jitter: 9, over: 195, gain: 16, turn: 100 },
+];
 
 export default {
   "window-frame"() {
@@ -474,7 +553,7 @@ export default {
     for (let i = 0; i < 72; i++) { const a = (i / 72) * TAU; for (const [o, c] of [[0.8, P.void], [0, i % 6 ? P.ash : P.gold]]) m.line(px([polar(ex, ey, 242, a), polar(ex, ey, i % 6 ? 249 : 259, a)]).map(([x, y]) => [x + o, y + o]), c, i % 6 ? 1.6 : 3.4); }
     return finish(1000, 1000, res, img, { layers: fine(0.8, 1.45), specks: 150 }, m.svg(), under.svg());
   },
-  "gear-a": () => gear({ teeth: 36, spokes: 8, tooth: 15, kind: "gold", second: "silver", rim: 134, hub: 44, arm: 17, seed: 21, patina: 1 }),
-  "gear-b": () => gear({ teeth: 22, spokes: 5, tooth: 23, kind: "iron", second: "gold", rim: 124, hub: 46, arm: 25, seed: 22, patina: 0.8, bend: 0.2 }),
-  "gear-c": () => gear({ teeth: 14, spokes: 4, tooth: 32, kind: "silver", second: "gold", rim: 114, hub: 50, arm: 30, seed: 23, patina: 1.15, gain: 0.64 }),
+  "gear-a": () => gear({ teeth: 36, spokes: 8, tooth: 15, kind: "gold", second: "silver", rim: 134, hub: 44, arm: 17, seed: 21, patina: 1, ground: "#6d4a28", studs: [["#1a1d40", "#2a2140", "#3a2820"], [P.chalk, P.ash, P.periwinkle]] }),
+  "gear-b": () => gear({ teeth: 22, spokes: 5, tooth: 23, kind: "iron", second: "gold", rim: 124, hub: 46, arm: 25, seed: 22, patina: 0.8, bend: 0.2, ground: "#46549c", studs: [["#0b1030", "#3a2820", "#2a1c30"], [P.gold, P.straw, P.ochre]] }),
+  "gear-c": () => gear({ teeth: 14, spokes: 4, tooth: 32, kind: "silver", second: "gold", rim: 114, hub: 50, arm: 30, seed: 23, patina: 1.15, gain: 0.64, ground: "#6a7296", studs: [["#0b1030", "#3a2820", "#2a1c30"], [P.gold, P.straw, P.ochre]] }),
 };

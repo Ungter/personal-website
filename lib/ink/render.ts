@@ -1,3 +1,5 @@
+import { pull } from "./brush.js";
+
 /**
  * Replays a packed plate (scripts/atelier/pack.mjs) on a 2D canvas. Strokes
  * stay vector until this point, so a plate is drawn at the exact pixel size
@@ -48,19 +50,24 @@ function strokes(ctx: Ctx, plate: Plate, offset: number, count: number) {
     return v & 1 ? -(v + 1) / 2 : v / 2;
   };
   const base = ctx.globalAlpha;
+  const { a, b, c, d } = ctx.getTransform();
+  const scale = Math.sqrt(Math.abs(a * d - b * c));
+  const line: number[] = [];
   let last = -1;
   let cap = false;
   for (let n = 0; n < count; n++) {
     const color = uint();
     const flags = data[i++];
     const fill = flags & 1;
+    const brush = flags & 8;
     ctx.globalAlpha = flags & 2 ? (base * data[i++]) / 255 : base;
     if (color !== last) {
       ctx.strokeStyle = colors[color];
       ctx.fillStyle = colors[color];
       last = color;
     }
-    if (!fill) ctx.lineWidth = uint() / 8;
+    const width = fill ? 0 : uint() / 8;
+    if (width) ctx.lineWidth = width;
     if (!!(flags & 4) !== cap) {
       cap = !cap;
       ctx.lineCap = cap ? "butt" : "round";
@@ -71,9 +78,19 @@ function strokes(ctx: Ctx, plate: Plate, offset: number, count: number) {
       px += int();
       py += int();
       let [x, y] = [px, py];
-      ctx.moveTo(x * k, y * k);
       const packed = uint();
       const points = packed >> 1;
+      if (brush) {
+        line[0] = x * k;
+        line[1] = y * k;
+        for (let p = 1; p <= points; p++) {
+          line[2 * p] = (x += int()) * k;
+          line[2 * p + 1] = (y += int()) * k;
+        }
+        pull(ctx, line, points + 1, width, scale);
+        continue;
+      }
+      ctx.moveTo(x * k, y * k);
       if (!points) ctx.lineTo(x * k + 0.01, y * k);
       for (let p = 0; p < points; p++) {
         x += int();
@@ -82,7 +99,7 @@ function strokes(ctx: Ctx, plate: Plate, offset: number, count: number) {
       }
       if (packed & 1) ctx.closePath();
     }
-    if (fill) ctx.fill();
+    if (fill || brush) ctx.fill();
     else ctx.stroke();
   }
   ctx.globalAlpha = base;

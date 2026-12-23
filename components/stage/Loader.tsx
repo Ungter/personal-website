@@ -11,6 +11,8 @@ const CLOCK = -2;
 const SKY = -1;
 /** Seconds without a single new plate before the page opens regardless. */
 const PATIENCE = 12;
+/** Seconds the hands take to reach twelve once everything is in. The birds are already on their way. */
+const STRIKE = 0.4;
 /** Turns of the big gear per hour; the others follow their tooth counts (36, 22, 14). */
 const GEARS = [
   ["gear-b", "dial-gear-1", -36 / 22],
@@ -18,8 +20,14 @@ const GEARS = [
   ["gear-c", "dial-gear-3", -36 / 14],
 ] as const;
 
-/** Lays everything painted under `el` onto the sheet, exactly where it stands. */
-function press(ctx: CanvasRenderingContext2D, el: Element) {
+/** Lays the clock onto the sheet, exactly where it stands. */
+function press(ctx: CanvasRenderingContext2D, well: Element, el: Element) {
+  const pit = well.getBoundingClientRect();
+  ctx.globalCompositeOperation = "source-atop";
+  ctx.fillStyle = getComputedStyle(well).backgroundColor;
+  ctx.beginPath();
+  ctx.arc(pit.left + pit.width / 2, pit.top + pit.height / 2, pit.width / 2, 0, 7);
+  ctx.fill();
   for (const art of el.querySelectorAll<HTMLCanvasElement>(".art")) {
     const box = art.getBoundingClientRect();
     const { rotate, scale } = getComputedStyle(art);
@@ -79,8 +87,9 @@ export function Loader({ onOpen }: { onOpen: () => void }) {
       el.setAttribute("aria-valuenow", String(Math.round(hour * 100)));
     };
 
+    let [hour, speed] = [0, 0];
     const wind = async () => {
-      let [hour, speed, seen, since] = [0, 0, 0, performance.now()];
+      let [seen, since] = [0, performance.now()];
       await play((dt) => {
         const share = inked();
         if (share !== seen) [seen, since] = [share, performance.now()];
@@ -88,21 +97,11 @@ export function Loader({ onOpen }: { onOpen: () => void }) {
         if (late || (share === 1 && rest)) return true;
         if (!el.hasAttribute("data-clock")) return false;
         // chase the real share, and keep creeping when it pauses
-        const want = Math.max((share * 0.94 - hour) * 2.6, (0.97 - hour) * 0.03);
-        speed += (want - speed) * (1 - Math.exp(-dt * 4));
+        const want = Math.max((share * 0.97 - hour) * 4, (0.97 - hour) * 0.03);
+        speed += (want - speed) * (1 - Math.exp(-dt * 6));
         hour += speed * dt;
         setClock(hour);
         return false;
-      }, stop.signal);
-      // the last minutes: from this speed to a standstill at twelve
-      const left = 1 - hour;
-      const time = clamp((3 * left) / Math.max(speed, 0.01), 0.45, 0.9);
-      let t = 0;
-      await play((dt) => {
-        t = Math.min(1, t + dt / time);
-        const eased = t * t * (3 - 2 * t);
-        setClock(t === 1 ? 1 : hour + left * eased + speed * time * t * (1 - t) ** 2);
-        return t === 1;
       }, stop.signal);
     };
 
@@ -113,20 +112,23 @@ export function Loader({ onOpen }: { onOpen: () => void }) {
       a.fillRect(0, 0, vw, vh);
       const sky = el.querySelector<HTMLCanvasElement>(".loader-sky");
       if (sky) a.drawImage(sky, 0, 0, vw, vh);
-      const pit = well.current?.getBoundingClientRect();
-      if (pit) {
-        a.fillStyle = getComputedStyle(well.current as Element).backgroundColor;
-        a.beginPath();
-        a.arc(pit.left + pit.width / 2, pit.top + pit.height / 2, pit.width / 2, 0, 7);
-        a.fill();
-      }
-      press(a, dial);
       el.setAttribute("data-flying", "");
       const flight = launch({ sheet: a, glass: b, birds: flock.birds, vw, vh, u });
       open.current();
       let t = 0;
+      let struck = false;
       await play((dt) => {
         t += dt;
+        // the hands run out to twelve while the flock comes in, then the clock is part of the sheet
+        if (!struck) {
+          const s = Math.min(1, t / STRIKE);
+          struck = s === 1;
+          setClock(struck ? 1 : hour + (1 - hour) * s * s * (3 - 2 * s) + speed * STRIKE * s * (1 - s) ** 2);
+          if (struck && well.current) {
+            press(a, well.current, dial);
+            el.setAttribute("data-struck", "");
+          }
+        }
         flight.draw(t);
         if (t > flight.bare) el.removeAttribute("data-hold");
         return t >= flight.end;
@@ -154,6 +156,7 @@ export function Loader({ onOpen }: { onOpen: () => void }) {
       <Order value={SKY}>
         <Art name="sky-night" fit="cover" className="ground loader-sky" />
       </Order>
+      <canvas ref={sheet} className="loader-sheet" />
       <Order value={CLOCK}>
         <div ref={clock} className="loader-clock">
           <div ref={well} className="loader-well" />
@@ -172,7 +175,6 @@ export function Loader({ onOpen }: { onOpen: () => void }) {
           <Art name="hand-minute" className="hand hand-minute" />
         </div>
       </Order>
-      <canvas ref={sheet} className="loader-sheet" />
       <canvas ref={glass} className="loader-sheet" />
     </div>
   );

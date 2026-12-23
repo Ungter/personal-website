@@ -1,3 +1,5 @@
+import { pull } from "../../lib/ink/brush.js";
+
 // Stroke-based painter. Takes a lit study (a 3D render or a 2D sketch) and
 // repaints it from broad strokes down to fine ones, each stroke following the
 // form, each made of several bristles that disagree slightly about colour.
@@ -158,6 +160,10 @@ const q = (v, s) => Math.max(0, Math.min(255, Math.round(v / s) * s));
  * @param img     ImageData of the study; alpha is the mask.
  * @param options layers: [{ w: width px, len: [min, max] segments, tol: error
  *   needed before repainting, gap: grid spacing in widths, bristles, jitter }],
+ *   brush: true paints with a real brush: every stroke is pressed on, dragged and
+ *   lifted (lib/ink/brush.js), with `bristles` - 1 streaks of paint inside it,
+ *   and lies on top of the ones before it. `hand` is how often strokes run
+ *   backwards, 0 to 1. Without it strokes are plain round-ended lines.
  *   accents: colours broken into the paint near their own value, flow(x, y):
  *   angle or null, flowWeight, seed, specks, ground.
  */
@@ -165,7 +171,7 @@ export function paint(img, options) {
   const { width: w, height: h } = img;
   const {
     layers, accents = [], accentRate = 0.1, accentMix = 0.4, flow = null, flowWeight = 1, sigma = 5, seed = 1,
-    ridge = 0.22, specks = 0, speckTones = ["#ffffff"], edge = 0.5, quant = 10, curve = 0.7, detail = null,
+    ridge = 0.22, specks = 0, speckTones = ["#ffffff"], edge = 0.5, quant = 10, curve = 0.7, detail = null, brush = false, hand = 0.18,
   } = options;
   const r = hash(seed);
   const src = planes(img);
@@ -190,6 +196,8 @@ export function paint(img, options) {
     const step = Math.max(2, W * 0.95);
     const cell = Math.max(2, W * gap);
     const groups = new Map();
+    /** Strokes in the order they were laid, for coats where one must cover the last. */
+    const laid = [];
     const starts = [];
     for (let y = cell / 2; y < h; y += cell) for (let x = cell / 2; x < w; x += cell) starts.push([x + r.range(-0.5, 0.5) * cell, y + r.range(-0.5, 0.5) * cell]);
     for (let i = starts.length - 1; i > 0; i--) {
@@ -213,7 +221,7 @@ export function paint(img, options) {
       const pts = [[sx, sy]];
       let [x, y, dx, dy] = [sx, sy, 0, 0];
       const max = Math.round(r.range(len[0], len[1]));
-      const back = r() < 0.5 ? 1 : -1;
+      const back = r() < (brush ? 1 - hand : 0.5) ? 1 : -1;
       for (let s = 0; s < max; s++) {
         const i = at(x, y);
         const a = 0.5 * Math.atan2(field.f[i], field.e[i]);
@@ -254,6 +262,41 @@ export function paint(img, options) {
       }
       const value = r.gauss() * jitter;
       const cool = r.gauss() * jitter * 0.45;
+      if (brush) {
+        const tone = (v, warm = 0) => `#${hex(q(col[0] + value - cool + v + warm, quant))}${hex(q(col[1] + value + v, quant))}${hex(q(col[2] + value + cool + v - warm, quant))}`;
+        const lw = Math.max(1, W * r.range(0.86, 1.36));
+        const wide = lw < 4 ? Math.round(lw * 2) / 2 : Math.round(lw);
+        if (bristles < 2) {
+          const key = `${tone(0)}|${wide}`;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(pts);
+        } else laid.push([tone(0), wide, [pts]]);
+        count++;
+        // what the hairs leave inside the stroke: paint piles up toward the light and thins away from it
+        const last = pts.length - 1;
+        for (let b = 1; b < bristles; b++) {
+          const o = r.range(-0.4, 0.4) * lw;
+          const from = r() * 0.42 * last;
+          const to = last * r.range(0.62, 1);
+          const line = [];
+          const steps = Math.max(1, Math.round(to - from));
+          for (let k = 0; k <= steps; k++) {
+            const t = from + ((to - from) * k) / steps;
+            const i = Math.min(last - 1, Math.floor(t));
+            const [m, n] = [pts[i], pts[i + 1]];
+            const l = Math.hypot(n[0] - m[0], n[1] - m[1]) || 1;
+            const near = o * (1 - 0.45 * (t / last) ** 2);
+            line.push([m[0] + (n[0] - m[0]) * (t - i) - ((n[1] - m[1]) / l) * near, m[1] + (n[1] - m[1]) * (t - i) + ((n[0] - m[0]) / l) * near]);
+          }
+          const [m, n] = [pts[0], pts[last]];
+          const l = Math.hypot(n[0] - m[0], n[1] - m[1]) || 1;
+          const lit = ((n[1] - m[1]) * 0.5 - (n[0] - m[0]) * 0.8) / l * Math.sign(o);
+          const v = (lit > 0 ? 1 : -0.85) * jitter * r.range(0.5, 2.2) + r.gauss() * jitter * 0.6;
+          laid.push([tone(v, r.gauss() * jitter * 0.5), Math.max(1, Math.round(lw * r.range(0.08, 0.24))), [line]]);
+          count++;
+        }
+        continue;
+      }
       const bw = W / bristles;
       for (let b = 0; b < bristles; b++) {
         const o = (b - (bristles - 1) / 2) * bw * 0.94;
@@ -296,28 +339,32 @@ export function paint(img, options) {
       const j = Math.floor(r() * (i + 1));
       [chunks[i], chunks[j]] = [chunks[j], chunks[i]];
     }
-    for (const [key, lines] of chunks) {
-      const [color, lw] = key.split("|");
-      g.strokeStyle = color;
+    for (const [color, lw, lines] of [...laid, ...chunks.map(([key, lines]) => [...key.split("|").slice(0, 2), lines])]) {
+      g.strokeStyle = g.fillStyle = color;
       g.lineWidth = Number(lw);
       g.beginPath();
       let d = "";
       for (const line of lines) {
+        if (brush) {
+          const flat = line.flatMap((p) => p.map(Math.round));
+          pull(g, flat, line.length, Number(lw), 2);
+        }
         let [px, py] = [Math.round(line[0][0]), Math.round(line[0][1])];
         d += `M${px} ${py}`;
-        g.moveTo(px, py);
+        if (!brush) g.moveTo(px, py);
         let first = true;
         for (const [x, y] of line.slice(1)) {
           const [ix, iy] = [Math.round(x), Math.round(y)];
           if (ix === px && iy === py && !first) continue;
           const [ax, ay] = [ix - px, iy - py];
           d += `${first ? "l" : ax < 0 ? "" : " "}${ax}${ay < 0 ? "" : " "}${ay}`;
-          g.lineTo(ix === px && iy === py ? ix + 0.01 : ix, iy);
+          if (!brush) g.lineTo(ix === px && iy === py ? ix + 0.01 : ix, iy);
           [px, py] = [ix, iy];
           first = false;
         }
       }
-      g.stroke();
+      if (brush) g.fill();
+      else g.stroke();
       out.push(`<path stroke="${color}" stroke-width="${lw}" d="${d}"/>`);
     }
   }
@@ -336,7 +383,7 @@ export function paint(img, options) {
       out.push(`<path stroke="${c}" stroke-width="${lw}" d="${d}"/>`);
     }
   }
-  return { body: `<g fill="none" stroke-linecap="round" stroke-linejoin="round">${out.join("")}</g>`, count };
+  return { body: `<g ${brush ? 'data-brush="1" ' : ""}fill="none" stroke-linecap="round" stroke-linejoin="round">${out.join("")}</g>`, count };
 }
 const at2 = (x, y, w) => (y | 0) * w + (x | 0);
 

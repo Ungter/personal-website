@@ -3,6 +3,7 @@
 import { ACCENT, P, chan, plate } from "../palette.js";
 import { noise2, paint, rng } from "../painter.js";
 import { acanthus, ball, box, group, lathe, material, plate3, ring, rod, tube, volute } from "../studio.js";
+import { ground } from "./helpers/pigment.js";
 
 export const TAU = Math.PI * 2;
 export const polar = (cx, cy, r, a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
@@ -154,27 +155,211 @@ export function chalk(pts, { w = 1.4, tones = [P.bone, "#c9cdea", "#9aa5dd"], pa
   }
   return `<g fill="none" stroke-linecap="butt" opacity="${op}">${[...by].map(([k, d]) => { const [c, lw] = k.split("|"); return `<path stroke="${c}" stroke-width="${lw}" d="${d}"/>`; }).join("")}</g>`;
 }
-/** Ruled gold line as in the margins of a print: straight, but the ink skips. */
-export const ruled = (pts, over = {}) => chalk(pts, { w: 1.5, tones: [P.gold, P.ochre, P.straw, "#8a6a2c"], passes: 1, wobble: 0.25, gap: 0.05, dash: [8, 30], op: 1, ...over });
+/** Ruled gold line as in the margins of a print: straight, drawn with a loaded liner that is lifted and set down again. */
+export function ruled(pts, { w = 1.5, tones = [P.gold, P.ochre, P.straw, "#8a6a2c"], long = [34, 96], seed = 1 } = {}) {
+  const r = rng(seed);
+  const at = [0];
+  for (let i = 1; i < pts.length; i++) at.push(at[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const total = at[at.length - 1];
+  const on = (l) => {
+    let i = 1;
+    while (i < pts.length - 1 && at[i] < l) i++;
+    const t = (l - at[i - 1]) / (at[i] - at[i - 1] || 1);
+    return [0, 1].map((d) => (pts[i - 1][d] + (pts[i][d] - pts[i - 1][d]) * t) * 2);
+  };
+  // corners are kept sharp: a stroke never runs round one
+  const corners = pts.length < 8 ? at.slice(1) : [total];
+  const out = [];
+  let l = 0;
+  for (const end of corners)
+    while (l < end) {
+      let to = Math.min(end, l + r.range(...long));
+      if (end - to < long[0] / 2) to = end;
+      const n = Math.max(1, Math.round((to - l) / 9));
+      out.push(stroke(times(n + 1, (i) => on(l + ((to - l) * i) / n)), r.pick(tones), w * r.range(2, 2.7)));
+      l = to === end ? end : to - (to - l) * r.range(0.12, 0.34);
+      if (to === end) break;
+    }
+  // twice the size and halved again, for a finer grid than the page's half unit
+  return `<g data-brush="1" fill="none" transform="scale(0.5)">${out.join("")}</g>`;
+}
 export const arc = (cx, cy, r, a0, a1, step = 5) => { const k = Math.max(2, Math.round((Math.abs(a1 - a0) * r) / step)); return times(k + 1, (i) => polar(cx, cy, r, a0 + ((a1 - a0) * i) / k)); };
 
+/** Points of a line a stroke cannot do without. */
+function spare(pts, eps) {
+  if (pts.length < 3) return pts;
+  const [a, b] = [pts[0], pts[pts.length - 1]];
+  const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  let [far, at] = [0, 0];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const d = Math.abs((b[0] - a[0]) * (a[1] - pts[i][1]) - (a[0] - pts[i][0]) * (b[1] - a[1])) / l;
+    if (d > far) [far, at] = [d, i];
+  }
+  return far <= eps ? [a, b] : [...spare(pts.slice(0, at + 1), eps).slice(0, -1), ...spare(pts.slice(at), eps)];
+}
+const pair = (n) => `${n < 0 ? "" : " "}${n}`;
+/** One brushed stroke for a data-brush group, on the half unit the page keeps. */
+export function stroke(pts, color, width) {
+  const p = spare(pts, 0.4).map((q) => q.map((v) => Math.round(v * 2) / 2));
+  return `<path stroke="${color}" stroke-width="${Math.max(1, Math.round(width * 2) / 2)}" d="M${p[0][0]} ${p[0][1]}l${p.slice(1).map(([x, y], i) => pair(x - p[i][0]) + pair(y - p[i][1])).join("").trim()}"/>`;
+}
+
+/**
+ * Wrought iron the way a hand paints it: long pulls laid along every bar, pressed
+ * where it starts and lifted down its length, each new one biting over the last
+ * one's tail. Colours are read off the study, so the light stays where it was.
+ * runs: [{ pts, r: radius or t => radius, z, long: [min, max] }] from root to tip,
+ * `leaf: true` for a blade of that half width, `dot: true` for a bead at pts[0].
+ * `hide` is the study of whatever stands in front of them.
+ */
+export function wrought(img, runs, { hide, seed = 1, accents = ACCENT.metal, rate = 0.12, jitter = 16, quant = 12 }) {
+  const r = rng(seed);
+  const { width: w, height: h, data: d } = img;
+  const read = (x, y, sum) => {
+    for (const [i, j] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const [px, py] = [Math.round(x) + i, Math.round(y) + j];
+      if (px < 0 || py < 0 || px >= w || py >= h) continue;
+      const k = (py * w + px) * 4;
+      if (d[k + 3] < 170 || hide?.data[k + 3] > 60) continue;
+      for (let c = 0; c < 3; c++) sum[c] += d[k + c];
+      sum[3]++;
+    }
+  };
+  const luma = (c) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+  const out = [];
+  const bead = ([x, y], R) => {
+    const turn = r() * TAU;
+    const at = (a, q) => polar(x, y, R * q, turn + a);
+    const tone = (list) => { const sum = [0, 0, 0, 0]; for (const p of list) read(...p, sum); return sum[3] > 2 ? sum.slice(0, 3).map((v) => v / sum[3]) : null; };
+    const dab = (list, width, push) => { const c = tone(list); if (c) out.push(stroke(list, paintOf(c, push), width)); };
+    if (R < 12) dab([at(Math.PI, 0.55), at(0.6, 0.12), at(0, 0.62)], R * 1.95, 0);
+    times(3, (i) => dab(times(5, (j) => at(i * 2.1 + j * 0.42, 0.68)), R * r.range(0.4, 0.62), r.gauss() * 10));
+    dab([at(2.6, 0.32), at(0.4, 0.1), at(-0.2, 0.3)], R * r.range(0.45, 0.7), 16);
+  };
+  const paintOf = (col, push = 0) => {
+    const c = [...col];
+    const l = luma(c);
+    if (r() < rate) {
+      const near = accents.map((a) => chan(a)).filter((a) => Math.abs(luma(a) - l) < 80);
+      if (near.length) { const a = r.pick(near); const m = r.range(0.2, 0.5); for (let i = 0; i < 3; i++) c[i] += (a[i] + (l - luma(a)) * 0.7 - c[i]) * m; }
+    }
+    const [v, cool] = [r.gauss() * jitter + push, r.gauss() * jitter * 0.5];
+    return `#${[c[0] + v - cool, c[1] + v, c[2] + v + cool].map((n) => Math.max(0, Math.min(255, Math.round(n / quant) * quant)).toString(16).padStart(2, "0")).join("")}`;
+  };
+  for (const { pts, r: radius, long = [90, 180], leaf, dot, plain } of [...runs].sort((a, b) => a.z - b.z)) {
+    if (dot) {
+      bead(pts[0], radius);
+      continue;
+    }
+    const R = typeof radius === "function" ? radius : () => radius;
+    const line = [];
+    for (let i = 1; i < pts.length; i++) {
+      const [[x0, y0], [x1, y1]] = [pts[i - 1], pts[i]];
+      const l = Math.hypot(x1 - x0, y1 - y0);
+      const k = Math.max(1, Math.round(l / 3));
+      for (let j = 0; j < k; j++) line.push([x0 + ((x1 - x0) * j) / k, y0 + ((y1 - y0) * j) / k]);
+    }
+    line.push(pts[pts.length - 1].slice(0, 2));
+    const last = line.length - 1;
+    const total = line.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - line[i - 1][0], p[1] - line[i - 1][1]) : 0), 0);
+    const px = last / total;
+    const side = line.map((_, i) => {
+      const [a, b] = [line[Math.max(0, i - 1)], line[Math.min(last, i + 1)]];
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      return [-(b[1] - a[1]) / l, (b[0] - a[0]) / l];
+    });
+    /** Colour along a lane, weighted to where the brush still presses; null when hidden. */
+    const tone = (from, to, off) => {
+      const sum = [0, 0, 0, 0];
+      const end = from + (to - from) * 0.75;
+      for (let i = Math.round(from); i <= end; i += 2) {
+        const q = R(i / last) * off;
+        read(line[i][0] + side[i][0] * q, line[i][1] + side[i][1] * q, sum);
+      }
+      return sum[3] > 3 ? sum.slice(0, 3).map((v) => v / sum[3]) : null;
+    };
+    const lay = (from, to, off, width, col, push = 0) => {
+      const [drift, turn] = [r.range(-0.14, 0.14), r() * 6];
+      const run = [];
+      for (let i = Math.round(from); i <= Math.round(to); i++) {
+        const t = (i - from) / (to - from || 1);
+        const q = R(i / last) * ((typeof off === "function" ? off(t) : off * (1 - 0.3 * t)) + drift * Math.sin(turn + t * 4));
+        run.push([line[i][0] + side[i][0] * q, line[i][1] + side[i][1] * q]);
+      }
+      if (run.length > 1) out.push(stroke(run, paintOf(col, push), width));
+    };
+    if (leaf) {
+      const B = R(0.45);
+      const pull = (from, to, off, width, push, seen = off(0.6)) => {
+        const [a, b] = [last * Math.max(0, from), last * Math.min(1, to)];
+        const c = tone(a, b, seen);
+        if (c) lay(a, b, off, width, c, push);
+      };
+      // the blade in two long pulls, lobes flicked out of the midrib from the tip back, then the rib itself
+      for (const s of [-1, 1]) pull(r.range(0, 0.08), r.range(0.86, 1), (t) => s * (0.42 - 0.34 * t), B * 0.95, -22);
+      const n = Math.max(2, Math.min(5, Math.round(total / 17)));
+      for (let i = n - 1; i >= 0; i--)
+        for (const s of [-1, 1]) {
+          const t0 = 0.02 + (0.66 * (i + r.range(-0.15, 0.25))) / n;
+          const wide = r.range(0.82, 1.08);
+          pull(t0, t0 + r.range(0.3, 0.42), (t) => s * wide * (0.16 + 0.84 * t ** 0.7), B * r.range(0.38, 0.56), r.gauss() * 14 + (r() < 0.34 ? -46 : i % 2 ? 16 : 2), s * 0.62);
+        }
+      pull(0.02, r.range(0.88, 1), (t) => 0.1 * Math.sin(t * 5), B * r.range(0.26, 0.38), 34, 0);
+      continue;
+    }
+    // the hairs of a lifting brush fly on straight: pull short where the bar turns hard
+    const bow = (i) => {
+      const [p, q, n] = [line[Math.max(0, i - 4)], line[i], line[Math.min(last, i + 4)]];
+      const t = Math.abs(Math.atan2(Math.sin(Math.atan2(n[1] - q[1], n[0] - q[0]) - Math.atan2(q[1] - p[1], q[0] - p[0])), Math.cos(Math.atan2(n[1] - q[1], n[0] - q[0]) - Math.atan2(q[1] - p[1], q[0] - p[0]))));
+      return i > 3 && i < last - 3 && t > 0.004 ? (4 / px) / t : 4000;
+    };
+    const reach = line.map((_, i) => 6.4 * Math.sqrt(bow(i)) * px);
+    const fit = (s, e) => { let i = Math.max(0, Math.round(s)); for (; i < Math.min(last, e); i++) e = Math.min(e, Math.max(s, 0) + Math.max(reach[i], i - Math.max(s, 0))); return Math.max(e, Math.max(0, s) + 8 * px); };
+    /** Walk the bar in overlapping pulls; `bite` is how far each one lies over the last. */
+    const walk = (bite, scale, lead, f) => {
+      for (let s = -lead * long[0] * px; s < last - 2; ) {
+        let e = s + r.range(...long) * scale * px;
+        if (last - e < long[0] * scale * px * 0.4) e = last;
+        e = fit(s, e);
+        const from = Math.max(0, s);
+        if (e - from > 2) f(from, Math.min(last, e));
+        if (e >= last) break;
+        s = Math.max(from + 2, e - (e - from) * bite);
+      }
+    };
+    const thick = R(0) >= 3.8;
+    if (thick)
+      for (const [off, lead] of [[0.4, 0], [-0.4, 0.5]]) walk(0.24, 1, lead, (a, b) => { const c = tone(a, b, off); if (c) lay(a, b, off, R(a / last) * r.range(1.35, 1.75), c); });
+    else walk(0.3, 0.8, 0, (a, b) => { const c = tone(a, b, 0); if (c) lay(a, b, 0, R(a / last) * r.range(2.1, 2.9), c); });
+    if (plain) continue;
+    // hairs of paint inside the pulls, then what the light does to the bar: its dark edge and its peak
+    if (thick) walk(-0.35, 0.5, r(), (a, b) => { const o = r.range(-0.7, 0.7); const c = tone(a, b, o); if (c) lay(a, b, o, R(a / last) * r.range(0.16, 0.32), c, r.pick([-26, -18, 18, 26])); });
+    const lanes = thick ? [-0.8, -0.5, -0.15, 0.15, 0.5, 0.8] : [-0.6, 0, 0.6];
+    const pick = (a, b, sign) => lanes.map((o) => [o, tone(a, b, o)]).filter(([, c]) => c).sort((p, q) => sign * (luma(q[1]) - luma(p[1])))[0];
+    if (thick || R(0) > 2.2) walk(-0.15, 0.55, r(), (a, b) => { const p = pick(a, b, -1); if (p) lay(a, b, p[0], R(a / last) * r.range(0.4, 0.85), p[1], -26); });
+    walk(-0.12, 0.5, r(), (a, b) => { const p = pick(a, b, 1); if (p) lay(a, b, p[0], R(a / last) * r.range(0.6, 1.15), p[1], 18); });
+  }
+  return { body: `<g data-brush="1" fill="none">${out.join("")}</g>`, count: out.length };
+}
+
+/** `bed` is a tone laid flat beneath the strokes, so that no gap between them shows the page. */
 export function finish(b, over = {}, vectors = "", under = "") {
   const img = b instanceof ImageData ? b : b.out();
-  const { w, h, layers, ...rest } = over;
+  const { w, h, layers, bed, ...rest } = over;
   const [W, H] = [w ?? b.w, h ?? b.h];
   const res = img.width / W;
   const p = paint(img, {
     layers: layers ?? [
-      { w: 24, len: [2, 6], tol: 0, gap: 0.95, jitter: 14, bristles: 4 },
-      { w: 11, len: [2, 6], tol: 66, gap: 1.15, jitter: 14, bristles: 3 },
-      { w: 5, len: [2, 7], tol: 104, gap: 1.15, jitter: 13 },
-      { w: 3, len: [2, 7], tol: 138, gap: 1.5, jitter: 9 },
-      { w: 1.7, len: [2, 7], tol: 236, gap: 2.4, jitter: 6 },
+      { w: 26, len: [3, 7], tol: 0, gap: 0.85, jitter: 13, bristles: 3 },
+      { w: 12, len: [3, 8], tol: 80, gap: 1.05, jitter: 14, bristles: 2 },
+      { w: 6, len: [4, 10], tol: 98, gap: 1.05, jitter: 13 },
+      { w: 3.4, len: [4, 10], tol: 116, gap: 1.35, jitter: 9 },
+      { w: 2.2, len: [4, 11], tol: 175, gap: 2, jitter: 6 },
     ],
     accents: ACCENT.metal, accentRate: 0.15, accentMix: 0.4, sigma: 4, seed: 7, quant: 17, ...rest,
   });
   const v = (s) => (s ? `<g transform="scale(${res.toFixed(4)})">${s}</g>` : "");
-  return { svg: plate(W, H, res, v(under), p.body, v(vectors)), study: img, count: p.count };
+  return { svg: plate(W, H, res, bed ? ground(img, bed, { inset: 11 }) : "", v(under), p.body, v(vectors)), study: img, count: p.count };
 }
 
 // ── gondola frames ────────────────────────────────────────────────────────

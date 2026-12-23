@@ -10,11 +10,20 @@ Every picture on the site is painted here and shipped as vector brushwork.
 ```
 node scripts/atelier/paint.mjs scale-stand --study   # one plate, plus the lit study as PNG
 node scripts/atelier/paint.mjs "card-*"              # a family
-node scripts/atelier/sheet.mjs out.png 3 520 scale-stand:#14205c book:#eceae6   # contact sheet: columns, cell height, plate:background
-node scripts/atelier/pack.mjs                        # pack every plate for the page
+node scripts/atelier/sheet.mjs out.png 3 520 scale-stand:#14205c book:#eceae6@4,0.3,0.6   # contact sheet: columns, cell height, plate:background@zoom,x,y
+node scripts/atelier/pack.mjs scale-stand book       # pack these plates for the page (all of them without a name)
 ```
 
 A plate file in `plates/` default-exports `{ "plate-name"() { return { svg, study, count } } }`. `plates/scales.js` is the worked example for objects, `plates/sky.js` for painted fields.
+
+## The brush
+
+`paint(img, { brush: true, … })` paints with real strokes: pressed on, dragged, lifted off, with a wandering width, a blunt start and hairs that part at the end. The shape is `lib/ink/brush.js`; it is worked out from where a stroke starts and ends, so a plate stores only a line and a width, and the painter, the contact sheet and the page all draw the same hairs. The group carries `data-brush="1"`, which `pack.mjs` turns into a flag. Any hand-written `<g data-brush="1" …>` of plain `<path stroke stroke-width d="M… l…"/>` lines is brushed the same way.
+
+- Strokes cover less than a round-ended line of the same width: use smaller gaps on the broad coats (0.5 to 0.7) and longer strokes (`len` from 4 up), or the tails never show.
+- `bristles` is one body plus streaks inside it. 4 to 6 on broad coats, 2 to 3 in the middle, 1 on the finest.
+- Fewer, larger strokes read as paint. Raise `tol` and `gap` on the fine coats before dropping broad ones; every stroke costs the visitor drawing time.
+- Order matters: a stroke's streaks lie on it and the next stroke covers both. Helpers that regroup paths by colour must leave `data-brush` groups in order.
 
 ## Units
 

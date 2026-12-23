@@ -299,3 +299,6 @@ export const SIZES = {
 } as const;
 
 export type PlateName = keyof typeof SIZES;
+
+/** Changes with the paint. */
+export const EDITION = "8d16ed82";

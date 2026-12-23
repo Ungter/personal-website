@@ -81,11 +81,13 @@ export function touch(img, res, draw) {
 /**
  * Same picture, fewer bytes: drops points a line can do without, writes colours
  * in three digits where they allow it, and gathers strokes of one colour and
- * width that lie close together in the stacking order.
+ * width that lie close together in the stacking order. Brushed coats keep their
+ * order: there a stroke's streaks have to stay on top of it.
  */
 export function slim(body, eps = 0.75, reach = 260) {
   const head = body.slice(0, body.indexOf("<path"));
   const list = [];
+  const brush = head.includes("data-brush");
   let near = new Map();
   let i = 0;
   for (const [, tone, width, d] of body.matchAll(/<path stroke="([^"]+)" stroke-width="([^"]+)" d="([^"]+)"\/>/g)) {
@@ -110,7 +112,7 @@ export function slim(body, eps = 0.75, reach = 260) {
       });
     }
     const held = near.get(key);
-    if (held) held.d += s;
+    if (held && !brush) held.d += s;
     else {
       const e = { short, width, d: s };
       near.set(key, e);
