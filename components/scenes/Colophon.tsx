@@ -49,11 +49,19 @@ export function ColophonBack() {
           <dl className="record rv rv-up" style={d(340)}>
             <div>
               <dt>Virginia Tech</dt>
-              <dd>BS Computer Science, Finance minor. May 2027.</dd>
+              <dd>
+                  BS Computer Science, Finance minor.
+                  <br />
+                  May 2027.
+                </dd>
             </div>
             <div>
-              <dt>Virginia Tech Blockchain Club</dt>
-              <dd>Co-President, since December 2025.</dd>
+              <dt>
+                  <a href="https://vtblockchain.com/" target="_blank" rel="noreferrer">
+                  Virginia Tech Blockchain Club
+                </a>
+              </dt>
+              <dd>Co-President</dd>
             </div>
           </dl>
         </div>

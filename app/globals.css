@@ -540,6 +540,10 @@ div.scene {
 .record { margin: 0; display: grid; gap: calc(var(--u) * 1.1); font-size: clamp(1.06rem, calc(var(--u) * 1.5), 1.9rem); line-height: 1.3; }
 .record dt { font-family: var(--font-display); font-size: 1.32em; }
 .record dd { margin: 0; }
+.lede a, .record a { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.16em; }
+@media (hover: hover) {
+  .lede a:hover, .record a:hover { text-decoration-thickness: 2px; }
+}
 
 /* ── fixtures ──────────────────────────────────────────────────────────── */
 .stage { --chrome: var(--ivory); }

@@ -89,7 +89,10 @@ export function Railway() {
             <span>training throughput</span>
           </p>
           <p className="lede rv rv-up" style={d(180)}>
-            Cut a Gemma 4 training step from 106.8 to 10.2 seconds on eight H200s. With Andrew Kim.
+            Cut a Gemma 4 training step from 106.8 to 10.2 seconds on eight H200s. With{" "}
+              <a href="https://x.com/4aykk" target="_blank" rel="noreferrer">
+                @4aykk
+              </a>
           </p>
           <Plaques
             of="Async GRPO"
@@ -97,6 +100,7 @@ export function Railway() {
             links={[
               { label: "GitHub", href: "https://github.com/aykk/halo/tree/submission" },
               { label: "Hugging Face", href: "https://huggingface.co/datasets/42dotzip/halo-async-rl-artifacts" },
+                { label: "Paper", href: "https://huggingface.co/spaces/4yk/halo-gemma-async-rl" },
             ]}
           />
         </div>
