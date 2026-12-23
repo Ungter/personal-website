@@ -301,14 +301,14 @@ div.scene {
 .rv-iris-tl { clip-path: circle(150% at 0 0); }
 .rv-grow { transform-origin: 50% 100%; }
 
-:is([data-on="false"], .scene:not([data-on], .scene-shared)) .rv-wipe { clip-path: inset(-10% 104% -14% -4%); }
-:is([data-on="false"], .scene:not([data-on], .scene-shared)) .rv-rise { clip-path: inset(100% 0 0 0); }
-:is([data-on="false"], .scene:not([data-on], .scene-shared)) .rv-drop { clip-path: inset(0 0 100% 0); }
-:is([data-on="false"], .scene:not([data-on], .scene-shared)) .rv-iris { clip-path: circle(0% at 50% 50%); }
-:is([data-on="false"], .scene:not([data-on], .scene-shared)) .rv-iris-tl { clip-path: circle(0% at 0 0); }
-:is([data-on="false"], .scene:not([data-on], .scene-shared)) .rv-up { opacity: 0; transform: translateY(1.4rem); }
-:is([data-on="false"], .scene:not([data-on], .scene-shared)) .rv-grow { transform: scale(0.2, 0) rotate(-6deg); }
-:is([data-on="false"], .scene:not([data-on], .scene-shared)) .rv-stamp { opacity: 0; transform: scale(2.1) rotate(24deg); }
+:is([data-on="false"], .scene:not([data-on], .scene-shared), .stage[data-ready="false"]) .rv-wipe { clip-path: inset(-10% 104% -14% -4%); }
+:is([data-on="false"], .scene:not([data-on], .scene-shared), .stage[data-ready="false"]) .rv-rise { clip-path: inset(100% 0 0 0); }
+:is([data-on="false"], .scene:not([data-on], .scene-shared), .stage[data-ready="false"]) .rv-drop { clip-path: inset(0 0 100% 0); }
+:is([data-on="false"], .scene:not([data-on], .scene-shared), .stage[data-ready="false"]) .rv-iris { clip-path: circle(0% at 50% 50%); }
+:is([data-on="false"], .scene:not([data-on], .scene-shared), .stage[data-ready="false"]) .rv-iris-tl { clip-path: circle(0% at 0 0); }
+:is([data-on="false"], .scene:not([data-on], .scene-shared), .stage[data-ready="false"]) .rv-up { opacity: 0; transform: translateY(1.4rem); }
+:is([data-on="false"], .scene:not([data-on], .scene-shared), .stage[data-ready="false"]) .rv-grow { transform: scale(0.2, 0) rotate(-6deg); }
+:is([data-on="false"], .scene:not([data-on], .scene-shared), .stage[data-ready="false"]) .rv-stamp { opacity: 0; transform: scale(2.1) rotate(24deg); }
 .rv-stamp { transition-timing-function: cubic-bezier(0.5, 0, 0.2, 1.25), cubic-bezier(0.5, 0, 0.2, 1.25), linear; --t: 0.42s; }
 .rv-grow { transition: transform 1.3s var(--spring) var(--d, 0ms); }
 
@@ -563,6 +563,31 @@ div.scene {
   .compass:hover { scale: 1.08; }
 }
 
+/* ── loader: the tower clock, before the page is ready ─────────────────── */
+html:has(.loader[data-hold]) { overflow: hidden; }
+.loader { position: fixed; z-index: 50; inset: 0 0 auto; height: 100lvh; overflow: hidden; background: #0b1238; touch-action: none; }
+.loader:not([data-hold]) { pointer-events: none; }
+.loader-sheet { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.loader-sky.art { opacity: 0; transition: opacity 1.2s ease-out; }
+.loader[data-sky] .loader-sky { opacity: 1; }
+.loader-clock { --units: 19; position: absolute; width: calc(var(--u) * var(--units)); aspect-ratio: 1; left: calc(50vw - var(--u) * var(--units) / 2); top: calc(var(--mid) - var(--u) * var(--units) / 2); opacity: 0; scale: 0.9; transition: opacity 0.6s ease-out, scale 1.2s var(--out); }
+.loader[data-clock] .loader-clock { opacity: 1; scale: 1; }
+.loader-well { position: absolute; inset: 13%; border-radius: 50%; background: #070a20; }
+.loader-share { mask: conic-gradient(#000 var(--p), transparent calc(var(--p) + 0.5%)); }
+.loader .hand { animation: none; scale: 0.78; }
+.loader[data-flying] { background: none; }
+.loader[data-flying] > :is(.loader-sky, .loader-clock) { visibility: hidden; }
+
+/* ── the flight home: the old view stands still while the flock uncovers the new one ── */
+.flock { position: fixed; z-index: 60; inset: 0; pointer-events: none; view-transition-name: flock; }
+.flock canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+@keyframes hold { to { visibility: visible; } }
+::view-transition-old(root) { animation: none; mix-blend-mode: normal; }
+/* flock.ts cuts this one to the front every frame, and ends the transition itself */
+::view-transition-new(root) { animation: hold 9s; mix-blend-mode: normal; }
+::view-transition-old(flock) { display: none; }
+::view-transition-new(flock) { animation: none; }
+
 /* ── portrait: art above, words below, or the other way about ──────────── */
 @media (max-aspect-ratio: 4 / 5) {
   :root {
@@ -579,6 +604,7 @@ div.scene {
     --watch-r: calc(var(--u) * 15.4);
     --watch-y: calc(var(--mid) + var(--u) * 20);
   }
+  .loader-clock { --units: 24; }
   .ov-name { left: 7vw; top: calc(var(--mid) - var(--u) * 48); width: calc(var(--u) * 41); }
   .ov-lede { left: calc(7vw + var(--u)); top: calc(var(--mid) - var(--u) * 18); max-width: 24ch; }
   .ov-astrolabe { width: calc(var(--u) * 40); left: calc(var(--win-x) - var(--u) * 31); top: calc(var(--win-y) - var(--u) * 4); }

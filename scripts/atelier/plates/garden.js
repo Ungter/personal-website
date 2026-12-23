@@ -254,6 +254,7 @@ export default {
       accents: [...ACCENT.stone, P.ochre, P.cobalt], accentRate: 0.18, accentMix: 0.36, sigma: 3, seed: 12, specks: 700, speckTones: [P.bone, P.navy, P.ochre],
     }, { base: "#4a4f86", top: cords(res) + car(basket, warm, res, [150, 432, 158, 148]) });
   },
-  "swallow-up": () => swallow(true, finish),
-  "swallow-down": () => swallow(false, finish),
+  "swallow-up": () => swallow("up", finish),
+  "swallow-glide": () => swallow("glide", finish),
+  "swallow-down": () => swallow("down", finish),
 };

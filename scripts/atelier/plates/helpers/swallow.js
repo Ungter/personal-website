@@ -1,4 +1,4 @@
-// One bird, two wingbeats. The body is drawn from the same seed both times.
+// One bird, three wingbeats. The body is drawn from the same seed each time.
 import { P } from "../../palette.js";
 import { rng } from "../../painter.js";
 import { sketch } from "../../studio.js";
@@ -68,6 +68,10 @@ const POSE = {
     far: { lead: [[82, 49], [98, 36], [96, 16], [80, 3]], trail: [[72, 50], [74, 34], [72, 18], [78, 2]], count: 14, bow: -1.5, width: 3.6 },
     near: { lead: [[80, 53], [86, 30], [68, 12], [24, 4]], trail: [[56, 57], [52, 40], [42, 24], [20, 4]], count: 17, bow: -2.4, width: 3.8 },
   },
+  glide: {
+    far: { lead: [[83, 51], [100, 46], [106, 32], [101, 18]], trail: [[73, 53], [82, 44], [88, 32], [99, 17]], count: 14, bow: -0.8, width: 3.4 },
+    near: { lead: [[80, 55], [88, 68], [72, 86], [34, 92]], trail: [[56, 58], [54, 66], [46, 78], [29, 92]], count: 17, bow: 1.6, width: 3.8 },
+  },
   down: {
     far: { lead: [[84, 54], [102, 66], [100, 84], [84, 97]], trail: [[74, 58], [78, 70], [76, 84], [83, 99]], count: 14, bow: 1.5, width: 3.6 },
     near: { lead: [[80, 54], [88, 76], [70, 94], [28, 100]], trail: [[56, 58], [54, 72], [44, 86], [23, 101]], count: 17, bow: 2.4, width: 3.8 },
@@ -132,8 +136,8 @@ function body(g) {
   g.fill();
 }
 
-export function swallow(up, finish) {
-  const pose = POSE[up ? "up" : "down"];
+export function swallow(beat, finish) {
+  const pose = POSE[beat];
   const img = sketch(W * RES, H * RES, (g) => {
     g.scale(RES, RES);
     wing(g, rng(5), { ...pose.far, tones: FAR });

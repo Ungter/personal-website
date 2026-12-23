@@ -9,7 +9,7 @@ let next = 0;
 
 function pump() {
   if (!idle) {
-    const count = Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+    const count = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 2));
     idle = Array.from({ length: count }, () => {
       const worker = new Worker(new URL("./ink.worker.ts", import.meta.url), { type: "module" });
       worker.onmessage = ({ data }: MessageEvent<{ id: number; bitmap?: ImageBitmap; error?: string }>) => {
@@ -23,8 +23,9 @@ function pump() {
     });
   }
   while (idle.length && jobs.length) {
-    // nearest scene first, so the opening is never waiting on the finale
-    const job = jobs.reduce((a, b) => (b.order < a.order ? b : a));
+    // nearest scene first, and the big plates of each before the small ones,
+    // so no worker is left alone with a sky at the end
+    const job = jobs.reduce((a, b) => (b.order < a.order || (b.order === a.order && b.width * b.height > a.width * a.height) ? b : a));
     jobs = jobs.filter((j) => j !== job);
     active.set(job.id, job);
     const { id, url, width, height, fit } = job;

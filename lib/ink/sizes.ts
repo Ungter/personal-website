@@ -220,6 +220,10 @@ export const SIZES = {
     130,
     104
   ],
+  "swallow-glide": [
+    130,
+    104
+  ],
   "swallow-up": [
     130,
     104

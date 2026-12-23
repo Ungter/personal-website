@@ -3,7 +3,8 @@
 import { useReducedMotion } from "motion/react";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { SmoothScroll, useSmoothScroll } from "@/components/motion/smooth-scroll";
-import { painted } from "./Art";
+import { type Flock, hatch, migrate } from "@/lib/flock";
+import { Loader } from "./Loader";
 import { activeAt, landing, type SceneState, STOPS, sceneAt, TOTAL } from "@/lib/journey";
 
 export type Point = { x: number; y: number };
@@ -68,7 +69,9 @@ function Camera({ children, overlay }: { children: ReactNode; overlay: ReactNode
   const watch = useRef<HTMLElement>(null);
   const draws = useRef(new Set<Draw>());
   const frame = useRef<Frame | null>(null);
+  const flock = useRef<Flock | null>(null);
   const [active, setActive] = useState(0);
+  const [ready, setReady] = useState(false);
   const { scrollY, scrollTo } = useSmoothScroll();
   const reduce = useReducedMotion() ?? false;
 
@@ -116,21 +119,19 @@ function Camera({ children, overlay }: { children: ReactNode; overlay: ReactNode
     };
   }, [measure, paint, scrollY]);
 
-  // Hold the opening until its plates are painted, but never for long.
+  const open = useCallback(() => setReady(true), []);
+
+  // the way back from the last scene is flown, so have the birds waiting there
+  const last = active === STOPS.length - 1;
   useEffect(() => {
-    let live = true;
-    const open = () => {
-      if (!live || !root.current) return;
-      live = false;
-      root.current.dataset.ready = "true";
-    };
-    painted(0).then(open);
-    const late = window.setTimeout(open, 5000);
+    if (!last || reduce || !frame.current) return;
+    const waiting = hatch(frame.current.u, 0);
+    flock.current = waiting;
     return () => {
-      live = false;
-      window.clearTimeout(late);
+      flock.current = null;
+      waiting.cancel();
     };
-  }, []);
+  }, [last, reduce]);
 
   const api = useMemo<StageApi>(
     () => ({
@@ -140,6 +141,10 @@ function Camera({ children, overlay }: { children: ReactNode; overlay: ReactNode
         return () => draws.current.delete(fn);
       },
       goTo: (index) => {
+        if (index === 0 && flock.current && frame.current) {
+          migrate(flock.current, frame.current.u, () => scrollTo(0, { immediate: true }));
+          return;
+        }
         const max = document.documentElement.scrollHeight - window.innerHeight;
         const top = (landing(index) / TOTAL) * max;
         const far = Math.abs(top - window.scrollY) / window.innerHeight;
@@ -152,7 +157,7 @@ function Camera({ children, overlay }: { children: ReactNode; overlay: ReactNode
   return (
     <StageContext.Provider value={api}>
       <ActiveContext.Provider value={active}>
-        <div ref={root} className="stage" data-tone="paper">
+        <div ref={root} className="stage" data-tone="paper" data-ready={ready} inert={!ready}>
           <i ref={unit} className="probe probe-unit" />
           <i ref={slot} className="probe probe-slot" />
           <i ref={bore} className="probe probe-bore" />
@@ -161,6 +166,7 @@ function Camera({ children, overlay }: { children: ReactNode; overlay: ReactNode
           <main>{children}</main>
           {overlay}
         </div>
+        <Loader onOpen={open} />
       </ActiveContext.Provider>
     </StageContext.Provider>
   );

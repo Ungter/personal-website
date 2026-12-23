@@ -13,19 +13,26 @@ export const Order = createContext(0);
 const DENSITY = 1.6;
 const MAX = 8192;
 
-const waiting = new Map<number, Set<symbol>>();
+const plates = new Set<{ order: number; done: boolean }>();
 const listeners = new Set<() => void>();
 /** Resolves once every plate up to and including scene `order` is on screen. */
 export function painted(order: number) {
   return new Promise<void>((resolve) => {
     const check = () => {
-      for (const [k, set] of waiting) if (k <= order && set.size) return;
+      for (const plate of plates) if (plate.order <= order && !plate.done) return;
       listeners.delete(check);
       resolve();
     };
     listeners.add(check);
     check();
   });
+}
+
+/** Share of all mounted plates that are on screen, 0 to 1. */
+export function inked() {
+  let done = 0;
+  for (const plate of plates) if (plate.done) done++;
+  return plates.size ? done / plates.size : 0;
 }
 
 /**
@@ -53,16 +60,21 @@ export function Art({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const key = Symbol(name);
-    const set = waiting.get(order) ?? new Set();
-    waiting.set(order, set.add(key));
+    const plate = { order, done: false };
+    plates.add(plate);
+    const settle = () => {
+      plate.done = true;
+      for (const fn of [...listeners]) fn();
+    };
     let cancel = () => undefined as void;
     let drawn = 0;
     let timer = 0;
 
     const draw = () => {
       const [cw, ch] = [el.offsetWidth, el.offsetHeight];
-      if (!cw || !ch || Math.abs(cw - drawn) / cw < 0.04) return;
+      // a plate this layout leaves out keeps nobody waiting
+      if (!cw || !ch) return settle();
+      if (Math.abs(cw - drawn) / cw < 0.04) return;
       drawn = cw;
       const k = Math.min(Math.min(window.devicePixelRatio, DENSITY) * zoom, MAX / cw, MAX / ch);
       cancel();
@@ -78,8 +90,7 @@ export function Art({
             el.height = bitmap.height;
             el.getContext("bitmaprenderer")?.transferFromImageBitmap(bitmap);
           }
-          set.delete(key);
-          for (const fn of [...listeners]) fn();
+          settle();
         },
       });
     };
@@ -93,7 +104,7 @@ export function Art({
       watch.disconnect();
       window.clearTimeout(timer);
       cancel();
-      set.delete(key);
+      plates.delete(plate);
     };
   }, [name, order, fit, zoom]);
 
